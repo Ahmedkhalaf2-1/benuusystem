@@ -1,3 +1,5 @@
+import { assertLinkableAttachment } from "./financial-attachment-service";
+import { assertPeriodOpen } from "./period-lock";
 import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import type { ExpenseCategory, PaymentMethod } from "@/generated/prisma/enums";
@@ -39,13 +41,37 @@ export async function recordExpense(
 
   try {
     return await db.$transaction(async (tx) => {
+      await assertPeriodOpen(tx, input.expenseDate, "المصروف");
+      await assertLinkableAttachment(tx, actor, input.attachmentId);
+      // Phase 3: configurable category (inline creation needs its own permission).
+      let option: { id: string; legacyCode: string; kind: string } | null = null;
+      if (input.categoryOptionId) {
+        option = await tx.expenseCategoryOption.findFirst({ where: { id: input.categoryOptionId, isActive: true }, select: { id: true, legacyCode: true, kind: true } });
+        if (!option) throw new AppError("VALIDATION_ERROR", undefined, { fieldErrors: { categoryOptionId: ["البند ده مش موجود"] } });
+      } else if (input.newCategory) {
+        assertPermission(actor, "budgets:manage");
+        option = await tx.expenseCategoryOption.findUnique({ where: { name: input.newCategory }, select: { id: true, legacyCode: true, kind: true } });
+        if (!option) {
+          option = await tx.expenseCategoryOption.create({ data: { name: input.newCategory, kind: input.isCapital ? "CAPITAL" : input.isFixed ? "FIXED" : "OPERATING", createdById: actor.id }, select: { id: true, legacyCode: true, kind: true } });
+          await recordAudit(tx, { userId: actor.id, action: AUDIT_ACTIONS.EXPENSE_CATEGORY_CREATED, entityType: "ExpenseCategoryOption", entityId: option.id, metadata: { name: input.newCategory } });
+        }
+      }
+      if (input.departmentId && !(await tx.department.findUnique({ where: { id: input.departmentId }, select: { id: true } }))) {
+        throw new AppError("VALIDATION_ERROR", undefined, { fieldErrors: { departmentId: ["القسم ده مش موجود"] } });
+      }
+      const isCapital = input.isCapital === true || (input.isCapital === undefined && option?.kind === "CAPITAL");
+      const isFixed = !isCapital && (input.isFixed || (input.isFixed === false ? false : option?.kind === "FIXED"));
       const expense = await tx.generalExpense.create({
         data: {
-          category: input.category,
+          category: input.category ?? ((option?.legacyCode ?? "OTHER") as typeof input.category & string),
+          categoryOptionId: option?.id ?? null,
+          departmentId: input.departmentId ?? null,
+          isCapital,
+          attachmentId: input.attachmentId ?? null,
           description: input.description,
           amount: centsToDecimalString(input.amount),
           expenseDate: dateFromString(input.expenseDate),
-          isFixed: input.isFixed,
+          isFixed,
           idempotencyKey: input.idempotencyKey,
           recordedById: actor.id,
         },
@@ -57,10 +83,13 @@ export async function recordExpense(
         entityType: "GeneralExpense",
         entityId: expense.id,
         metadata: {
-          category: input.category,
+          category: input.category ?? option?.legacyCode ?? "OTHER",
+          categoryOptionId: option?.id ?? null,
+          departmentId: input.departmentId ?? null,
+          isCapital,
           amount: centsToDecimalString(input.amount),
           expenseDate: input.expenseDate,
-          isFixed: input.isFixed,
+          isFixed,
           paidNow: centsToDecimalString(input.initialPayment),
         },
       });
@@ -97,6 +126,10 @@ export async function voidExpense(db: PrismaClient, actor: Actor, payload: { id?
     const expense = await lockPayable(tx, "expense", id);
     if (!expense) throw new AppError("NOT_FOUND", "المصروف مش موجود");
     if (expense.voided) throw new AppError("CONFLICT", "المصروف ده ملغي بالفعل");
+    const dated = await tx.generalExpense.findUniqueOrThrow({ where: { id }, select: { expenseDate: true } });
+    await assertPeriodOpen(tx, dated.expenseDate, "إلغاء المصروف");
+    // Its allocation snapshot goes with it (kept, marked void).
+    await tx.expenseAllocation.updateMany({ where: { expenseId: id, voidedAt: null }, data: { voidedAt: new Date() } });
     if ((await sumPaidFor(tx, "expense", id)) > 0n) {
       throw new AppError("CONFLICT", "المصروف ده عليه مدفوعات. ألغِ المدفوعات الأول لو كانت غلط.");
     }

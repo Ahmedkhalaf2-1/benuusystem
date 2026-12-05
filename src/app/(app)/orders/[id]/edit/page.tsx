@@ -11,6 +11,7 @@ import { getOrderForEdit, recentMaterials } from "@/server/services/order-servic
 import { getOrderAccess, listAssignableStaff } from "@/server/services/order-visibility-service";
 import { listActiveDepartmentKinds, listDepartmentOptions } from "@/server/services/department-service";
 import { listActivePresetNames, listActiveProducts } from "@/server/services/product-preset-service";
+import { listAccountOptions } from "@/server/services/treasury-service";
 import { InvoiceOrderForm } from "@/components/orders/invoice/invoice-order-form";
 import { invoiceDraftFromDetails } from "@/components/orders/invoice/draft";
 import { listOptions } from "@/server/services/option-service";
@@ -52,6 +53,8 @@ export default async function EditOrderPage(props: PageProps<"/orders/[id]/edit"
           originalTotal={order.money.totalPrice}
           canEditPrice={canEditPrice}
           canCancel={hasPermission(user, "orders:cancel")}
+          canRefund={hasPermission(user, "payments:refund")}
+          refundAccounts={hasPermission(user, "payments:refund") ? await listAccountOptions(prisma, user) : []}
           options={await listOptions(prisma, user)}
           products={await listActiveProducts(prisma, user)}
           activeKinds={await listActiveDepartmentKinds(prisma, user)}

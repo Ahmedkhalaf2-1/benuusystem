@@ -1,7 +1,13 @@
+import { getAllocationPolicy, getDepartmentProfitability, listUnallocatedExpenses } from "./management-accounting-service";
+import { listUnpostedInventorySources } from "./inventory-cost-posting";
+import { loadObligations } from "./supplier-account-service";
+import { lockPeriodExclusive } from "./period-lock";
+import { paidByOrderIds } from "@/server/repositories/order-repository";
+import { NON_CASH_METHODS } from "@/lib/orders/labels";
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@/generated/prisma/client";
 import type { CostCategory, CostReviewStatus, ExpenseCategory, OrderStatus } from "@/generated/prisma/enums";
-import { assertPermission } from "@/lib/auth/permissions";
+import { assertPermission, hasPermission } from "@/lib/auth/permissions";
 import type { DbClient } from "@/lib/db/prisma";
 import { dateFromString, dateToString, todayDateString } from "@/lib/dates";
 import { AppError } from "@/lib/errors";
@@ -12,6 +18,7 @@ import {
   isValidMonth,
   marginPercent,
   monthBounds,
+  PROVISIONAL_LABELS,
   RECOGNITION_BASES,
   type Profitability,
   type ProvisionalReason,
@@ -81,6 +88,7 @@ type OrderRow = {
   completionDate: string | null;
   costs: { category: CostCategory; amount: Cents; isDraft: boolean; departmentId: string | null }[];
   collected: Cents;
+  inventoryCosts?: Cents;
 };
 
 async function loadOrders(db: DbClient, ids: string[]): Promise<OrderRow[]> {
@@ -98,13 +106,14 @@ async function loadOrders(db: DbClient, ids: string[]): Promise<OrderRow[]> {
         receivedDate: true,
         totalPrice: true,
         customer: { select: { name: true } },
-        costs: { where: { voidedAt: null }, select: { category: true, amount: true, isDraft: true, departmentId: true, orderGroup: { select: { departmentId: true } } } },
+        costs: { where: { voidedAt: null }, select: { category: true, amount: true, isDraft: true, departmentId: true, sourceType: true, orderGroup: { select: { departmentId: true } } } },
       },
     }),
-    db.orderPayment.groupBy({ by: ["orderId"], where: { orderId: { in: ids }, voidedAt: null }, _sum: { amount: true } }),
+    // Net collected: payments − excess refunded / moved to customer credit (Phase 3).
+    paidByOrderIds(db, ids),
     db.delivery.groupBy({ by: ["orderId"], where: { orderId: { in: ids }, voidedAt: null }, _max: { deliveredAt: true } }),
   ]);
-  const paid = new Map(payments.map((p) => [p.orderId, toCents(p._sum.amount)]));
+  const paid = payments;
   const lastDelivery = new Map(deliveries.map((d) => [d.orderId, d._max.deliveredAt ? dateToString(d._max.deliveredAt) : null]));
   return orders.map((o) => ({
     id: o.id,
@@ -118,6 +127,7 @@ async function loadOrders(db: DbClient, ids: string[]): Promise<OrderRow[]> {
     completionDate: o.status === "COMPLETED" ? (lastDelivery.get(o.id) ?? null) : null,
     costs: o.costs.map((c) => ({ category: c.category, amount: toCents(c.amount), isDraft: c.isDraft, departmentId: c.departmentId ?? c.orderGroup?.departmentId ?? null })),
     collected: paid.get(o.id) ?? 0n,
+    inventoryCosts: o.costs.filter((c) => c.sourceType !== null).reduce((x, c) => x + toCents(c.amount), 0n),
   }));
 }
 
@@ -152,6 +162,10 @@ export type OrderProfitabilityView = {
   draftCosts: string;
   grossProfit: string;
   margin: string | null;
+  /** Two decimals (e.g. "15.16"). */
+  marginPrecise: string | null;
+  /** Phase 3: inventory-derived part of the direct costs (already inside «materials»). */
+  inventoryCosts: string;
   expectedProfit: string;
   collected: string;
   outstanding: string;
@@ -178,6 +192,8 @@ function view(o: OrderRow, p: Profitability): OrderProfitabilityView {
     draftCosts: money(p.draftCosts),
     grossProfit: money(p.grossProfit),
     margin: p.margin,
+    marginPrecise: p.marginPrecise,
+    inventoryCosts: money(o.inventoryCosts ?? 0n),
     expectedProfit: money(p.expectedProfit),
     collected: money(p.collected),
     outstanding: money(p.outstanding),
@@ -212,6 +228,11 @@ export type TreasuryPanel = {
   /** Opening balances of accounts first counted during the month. */
   newAccountsOpening: string;
   customerCollections: string;
+  /** Phase 3: unapplied customer money (customer credit) and supplier refunds — cash in, not revenue. */
+  customerAdvances: string;
+  supplierRefunds: string;
+  /** Phase 3: money returned to customers. */
+  customerRefunds: string;
   capitalIn: string;
   adjustmentsIn: string;
   otherIn: string;
@@ -309,7 +330,7 @@ export type MonthlyClosing = {
 
 export type CloseSnapshot = Record<string, string | number | null>;
 export type CloseState = {
-  status: "OPEN" | "CONFIRMED" | "CHANGED" | "REOPENED";
+  status: "OPEN" | "CONFIRMED" | "CHANGED" | "REOPENED" | "CLOSED";
   version: number;
   confirmedAt: Date | null;
   confirmedBy: string | null;
@@ -536,9 +557,9 @@ export async function getMonthlyClosing(db: DbClient, actor: Actor, opts: { mont
     close: close ?? { status: "OPEN", version: 0, confirmedAt: null, confirmedBy: null, basis: null, notes: null, changes: [], events: [] },
   };
   result.reconciled = company && !!treasury && treasury.available && !result.checks.treasuryDiscrepancy && result.checks.unattributedPayments === 0 && result.checks.openCounts === 0 && unresolved.length === 0;
-  if (close && (close.status === "CONFIRMED" || close.status === "CHANGED")) {
+  if (close && (close.status === "CONFIRMED" || close.status === "CHANGED" || close.status === "CLOSED")) {
     const changes = diffSnapshot(close.snapshot, snapshotOf(result));
-    result.close = { ...close, status: changes.length > 0 ? "CHANGED" : "CONFIRMED", changes };
+    result.close = { ...close, status: close.status === "CLOSED" ? "CLOSED" : changes.length > 0 ? "CHANGED" : "CONFIRMED", changes };
   }
   return result;
 }
@@ -553,7 +574,12 @@ async function unresolvedAsOf(db: DbClient, to: string): Promise<MonthlyClosing[
   const rows = await db.$queryRaw<{ id: string; number: number; title: string; status: OrderStatus; price: string; paid: string }[]>`
     SELECT o.id, o.number, o.title, o.status, o.total_price::text AS price, p.paid::text AS paid
     FROM orders o
-    JOIN (SELECT order_id, SUM(amount) AS paid FROM order_payments WHERE voided_at IS NULL AND paid_at <= ${end} GROUP BY order_id) p ON p.order_id = o.id
+    JOIN (SELECT x.order_id, SUM(x.amount) AS paid FROM (
+            SELECT order_id, amount FROM order_payments WHERE voided_at IS NULL AND paid_at <= ${end}
+            UNION ALL
+            -- Phase 3: excess already refunded or kept as customer credit is resolved.
+            SELECT order_id, -amount FROM customer_credit_entries WHERE voided_at IS NULL AND order_id IS NOT NULL AND kind IN ('FROM_ORDER', 'REFUND') AND entry_date <= ${end}
+          ) x GROUP BY x.order_id) p ON p.order_id = o.id
     WHERE (o.status = 'CANCELLED' AND p.paid > 0) OR (o.status <> 'CANCELLED' AND p.paid > o.total_price)
     ORDER BY o.number`;
   return rows.map((r) =>
@@ -599,10 +625,11 @@ async function restatementsAfter(db: DbClient, to: string, recognizedIds: string
 }
 
 async function monthCash(db: DbClient, range: { gte: Date; lte: Date }) {
-  const out = (where: object) => db.outgoingPayment.aggregate({ where: { voidedAt: null, paidAt: range, ...where }, _sum: { amount: true } });
+  const cash = { method: { notIn: [...NON_CASH_METHODS] } };
+  const out = (where: object) => db.outgoingPayment.aggregate({ where: { voidedAt: null, paidAt: range, ...cash, ...where }, _sum: { amount: true } });
   const [cin, sup, exp, wrk] = await Promise.all([
-    db.orderPayment.aggregate({ where: { voidedAt: null, paidAt: range }, _sum: { amount: true }, _count: { _all: true } }),
-    out({ orderCostId: { not: null } }),
+    db.orderPayment.aggregate({ where: { voidedAt: null, paidAt: range, ...cash }, _sum: { amount: true }, _count: { _all: true } }),
+    out({ OR: [{ orderCostId: { not: null } }, { procurementId: { not: null } }] }),
     out({ expenseId: { not: null } }),
     out({ workerId: { not: null } }),
   ]);
@@ -623,17 +650,28 @@ async function monthEndBalances(db: DbClient, actor: Actor, to: string) {
       SELECT SUM(GREATEST(o.total_price - COALESCE((SELECT SUM(p.amount) FROM order_payments p WHERE p.order_id = o.id AND p.voided_at IS NULL AND p.paid_at <= ${end}), 0), 0))::text AS total
       FROM orders o WHERE o.archived_at IS NULL AND o.status <> 'CANCELLED' AND o.received_date <= ${end}`,
     // Booked by the end of the month (posting time in Cairo) − paid by then; per supplier, only what we still owe.
+    // Phase 3: booked supplier costs AND inventory purchases (net goods received by then × price);
+    // paid = payments by then − credit moved out by then. Per supplier, only what we still owe.
     db.$queryRaw<{ total: string | null }[]>`
       SELECT SUM(GREATEST(x.owed, 0))::text AS total FROM (
-        SELECT c.supplier_id, SUM(c.amount - COALESCE((SELECT SUM(p.amount) FROM outgoing_payments p WHERE p.order_cost_id = c.id AND p.voided_at IS NULL AND p.paid_at <= ${end}), 0)) AS owed
-        FROM order_costs c
-        WHERE c.voided_at IS NULL AND c.is_draft = false AND c.supplier_id IS NOT NULL
-          AND (c.posted_at AT TIME ZONE 'Africa/Cairo')::date <= ${end}
-        GROUP BY c.supplier_id) x`,
+        SELECT u.supplier_id, SUM(u.owed) AS owed FROM (
+          SELECT c.supplier_id, c.amount
+                 - COALESCE((SELECT SUM(p.amount) FROM outgoing_payments p WHERE p.order_cost_id = c.id AND p.voided_at IS NULL AND p.paid_at <= ${end}), 0)
+                 + COALESCE((SELECT SUM(e.amount) FROM supplier_credit_entries e WHERE e.source_cost_id = c.id AND e.voided_at IS NULL AND e.entry_date <= ${end}), 0) AS owed
+          FROM order_costs c
+          WHERE c.voided_at IS NULL AND c.is_draft = false AND c.supplier_id IS NOT NULL
+            AND (c.posted_at AT TIME ZONE 'Africa/Cairo')::date <= ${end}
+          UNION ALL
+          SELECT pr.supplier_id,
+                 ROUND(COALESCE((SELECT SUM(m.quantity) FROM stock_movements m WHERE m.procurement_id = pr.id AND m.type IN ('PURCHASE_RECEIPT', 'RETURN', 'REVERSAL') AND m.movement_date <= ${end}), 0) * pr.unit_cost, 2)
+                 - COALESCE((SELECT SUM(p.amount) FROM outgoing_payments p WHERE p.procurement_id = pr.id AND p.voided_at IS NULL AND p.paid_at <= ${end}), 0)
+                 + COALESCE((SELECT SUM(e.amount) FROM supplier_credit_entries e WHERE e.source_procurement_id = pr.id AND e.voided_at IS NULL AND e.entry_date <= ${end}), 0) AS owed
+          FROM procurements pr WHERE pr.supplier_id IS NOT NULL
+        ) u GROUP BY u.supplier_id) x`,
     db.$queryRaw<{ total: string | null }[]>`
       SELECT SUM(GREATEST(c.amount - COALESCE((SELECT SUM(p.amount) FROM outgoing_payments p WHERE p.order_cost_id = c.id AND p.voided_at IS NULL AND p.paid_at <= ${end}), 0), 0))::text AS total
       FROM order_costs c
-      WHERE c.voided_at IS NULL AND c.is_draft = false AND c.supplier_id IS NULL AND (c.posted_at AT TIME ZONE 'Africa/Cairo')::date <= ${end}`,
+      WHERE c.voided_at IS NULL AND c.is_draft = false AND c.supplier_id IS NULL AND c.source_type IS NULL AND (c.posted_at AT TIME ZONE 'Africa/Cairo')::date <= ${end}`,
     db.$queryRaw<{ total: string | null }[]>`
       SELECT SUM(GREATEST(e.amount - COALESCE((SELECT SUM(p.amount) FROM outgoing_payments p WHERE p.expense_id = e.id AND p.voided_at IS NULL AND p.paid_at <= ${end}), 0), 0))::text AS total
       FROM general_expenses e WHERE e.voided_at IS NULL AND e.expense_date <= ${end}`,
@@ -650,7 +688,7 @@ async function treasuryPanel(db: DbClient, from: string, to: string): Promise<Tr
   const included = accounts.filter((a) => a.knownFrom <= to);
   const entries = await loadEntries(db, accounts, to);
   const z = () => 0n;
-  const f = { opening: z(), newOpen: z(), collections: z(), capital: z(), adjIn: z(), otherIn: z(), supplier: z(), expense: z(), workers: z(), drawings: z(), adjOut: z(), otherOut: z(), internal: z() };
+  const f = { advances: z(), supplierRefunds: z(), customerRefunds: z(), opening: z(), newOpen: z(), collections: z(), capital: z(), adjIn: z(), otherIn: z(), supplier: z(), expense: z(), workers: z(), drawings: z(), adjOut: z(), otherOut: z(), internal: z() };
   const inMonth = new Set(included.map((a) => a.id));
   const accountRows: TreasuryPanel["accounts"] = [];
   for (const a of included) {
@@ -668,6 +706,9 @@ async function treasuryPanel(db: DbClient, from: string, to: string): Promise<Tr
     }
     switch (e.kind) {
       case "CUSTOMER_PAYMENT": f.collections += e.moneyIn; break;
+      case "CUSTOMER_ADVANCE": f.advances += e.moneyIn; break;
+      case "SUPPLIER_REFUND": f.supplierRefunds += e.moneyIn; break;
+      case "CUSTOMER_REFUND": f.customerRefunds += e.moneyOut; break;
       case "CAPITAL_IN": f.capital += e.moneyIn; break;
       case "SUPPLIER_OR_COST": f.supplier += e.moneyOut; break;
       case "EXPENSE": f.expense += e.moneyOut; break;
@@ -681,8 +722,8 @@ async function treasuryPanel(db: DbClient, from: string, to: string): Promise<Tr
     if (sides.length === 2) f.internal += sides[0]!.moneyIn + sides[0]!.moneyOut;
     else for (const s of sides) { f.otherIn += s.moneyIn; f.otherOut += s.moneyOut; }
   }
-  const totalIn = f.collections + f.capital + f.adjIn + f.otherIn;
-  const totalOut = f.supplier + f.expense + f.workers + f.drawings + f.adjOut + f.otherOut;
+  const totalIn = f.collections + f.advances + f.supplierRefunds + f.capital + f.adjIn + f.otherIn;
+  const totalOut = f.supplier + f.expense + f.workers + f.drawings + f.adjOut + f.otherOut + f.customerRefunds;
   const calculated = f.opening + f.newOpen + totalIn - totalOut;
   const ledger = included.reduce((s, a) => s + balanceAt(a, entries, to)!, 0n);
 
@@ -692,8 +733,8 @@ async function treasuryPanel(db: DbClient, from: string, to: string): Promise<Tr
   if (cutover && cutover <= to) {
     const since = dateFromString(cutover > from ? cutover : from);
     const [i, o] = await Promise.all([
-      db.orderPayment.aggregate({ where: { accountId: null, voidedAt: null, paidAt: { gte: since, lte: dateFromString(to) } }, _sum: { amount: true }, _count: { _all: true } }),
-      db.outgoingPayment.aggregate({ where: { accountId: null, voidedAt: null, paidAt: { gte: since, lte: dateFromString(to) } }, _sum: { amount: true }, _count: { _all: true } }),
+      db.orderPayment.aggregate({ where: { accountId: null, voidedAt: null, paidAt: { gte: since, lte: dateFromString(to) }, method: { notIn: [...NON_CASH_METHODS] } }, _sum: { amount: true }, _count: { _all: true } }),
+      db.outgoingPayment.aggregate({ where: { accountId: null, voidedAt: null, paidAt: { gte: since, lte: dateFromString(to) }, method: { notIn: [...NON_CASH_METHODS] } }, _sum: { amount: true }, _count: { _all: true } }),
     ]);
     unCount = i._count._all + o._count._all;
     unTotal = toCents(i._sum.amount) + toCents(o._sum.amount);
@@ -715,6 +756,9 @@ async function treasuryPanel(db: DbClient, from: string, to: string): Promise<Tr
     opening: money(f.opening),
     newAccountsOpening: money(f.newOpen),
     customerCollections: money(f.collections),
+    customerAdvances: money(f.advances),
+    supplierRefunds: money(f.supplierRefunds),
+    customerRefunds: money(f.customerRefunds),
     capitalIn: money(f.capital),
     adjustmentsIn: money(f.adjIn),
     otherIn: money(f.otherIn),
@@ -762,7 +806,7 @@ async function closeState(db: DbClient, month: string): Promise<(CloseState & { 
   });
   if (!c) return null;
   return {
-    status: c.status === "CONFIRMED" ? "CONFIRMED" : "REOPENED",
+    status: c.status === "CONFIRMED" ? "CONFIRMED" : c.status === "CLOSED" ? "CLOSED" : "REOPENED",
     version: c.version,
     confirmedAt: c.confirmedAt,
     confirmedBy: c.confirmedBy?.name ?? null,
@@ -800,6 +844,7 @@ export async function confirmMonth(db: PrismaClient, actor: Actor, payload: { mo
   const m = await getMonthlyClosing(db, actor, { month, basis: "DELIVERY" });
   if (!m.monthEnded) throw new AppError("CONFLICT", "الشهر لسه مخلصش — تقدر تراجعه بس متأكدهوش غير بعد ما يخلص");
   if (m.close.status === "CONFIRMED") throw new AppError("CONFLICT", "الشهر ده متأكد بالفعل ومفيش تغيير من ساعتها");
+  if (m.close.status === "CLOSED") throw new AppError("CONFLICT", "الشهر ده مقفول نهائي — افتحه الأول (بسبب) لو محتاج تعدّل");
   if (Number(payload.expectedVersion) !== m.close.version) throw new AppError("CONFLICT", "حد عدّل حالة الشهر ده. حدّث الصفحة.");
   const warnings = closeWarnings(m);
   if (warnings.length > 0 && payload.acknowledge !== true) bad("acknowledge", "راجع التنبيهات وأكّد إنك شايفها قبل التأكيد");
@@ -825,11 +870,124 @@ export async function reopenMonth(db: PrismaClient, actor: Actor, payload: { mon
   if (reason.length < 3) bad("reason", "اكتب سبب فتح الشهر تاني");
   return db.$transaction(async (tx) => {
     const c = await tx.monthlyClose.findUnique({ where: { month: payload.month as string } });
+    if (c?.status === "CLOSED") throw new AppError("CONFLICT", "الشهر ده مقفول نهائي — افتحه من «فتح الشهر المقفول»");
     if (!c || c.status !== "CONFIRMED") throw new AppError("CONFLICT", "الشهر ده مش متأكد");
     if (Number(payload.expectedVersion) !== c.version) throw new AppError("CONFLICT", "حد عدّل حالة الشهر ده. حدّث الصفحة.");
     await tx.monthlyClose.update({ where: { id: c.id, version: c.version }, data: { status: "REOPENED", version: { increment: 1 } } });
     await tx.monthlyCloseEvent.create({ data: { closeId: c.id, action: "REOPENED", reason: reason.slice(0, 500), snapshot: c.snapshot ?? {}, byId: actor.id } });
     await recordAudit(tx, { userId: actor.id, action: AUDIT_ACTIONS.MONTHLY_CLOSE_REOPENED, entityType: "MonthlyClose", entityId: c.id, metadata: { month: c.month, reason } });
+    return { closeId: c.id };
+  });
+}
+
+// ───────────────────────────── Final close (Phase 3 period lock) ─────────────────────────────
+
+export type PeriodCloseReview = {
+  month: string;
+  monthEnded: boolean;
+  status: CloseState["status"];
+  /** Must all be empty before the final close (provisional orders may be accepted explicitly). */
+  blockers: {
+    unpostedInventory: number;
+    treasury: string[];
+    unresolvedCustomerMoney: number;
+    unallocatedExpenses: number;
+    supplierInconsistencies: number;
+  };
+  provisionalOrders: { orderId: string; number: number; reasons: string[] }[];
+};
+
+/** Everything that must be resolved before a month can be closed for good. */
+export async function getPeriodCloseReview(db: DbClient, actor: Actor, month: string): Promise<PeriodCloseReview> {
+  assertPermission(actor, "periods:close");
+  if (!isValidMonth(month)) bad("month", "اختار شهر صحيح");
+  const m = await getMonthlyClosing(db, { ...actor }, { month, basis: "DELIVERY" });
+  const { from, to } = { from: m.from, to: m.to };
+  const [unposted, unallocated, obligations] = await Promise.all([
+    listUnpostedInventorySources(db),
+    listUnallocatedExpenses(db, { from, to }),
+    loadObligations(db),
+  ]);
+  const treasury: string[] = [];
+  if (!m.treasury || !m.treasury.available) treasury.push("مفيش رصيد خزنة معروف للشهر");
+  if (m.checks.treasuryDiscrepancy) treasury.push("فرق بين حساب الخزنة والدفتر");
+  if (m.checks.unattributedPayments) treasury.push(`${m.checks.unattributedPayments} دفعة من غير حساب خزنة`);
+  if (m.checks.openCounts) treasury.push(`${m.checks.openCounts} جرد فيه فرق مفتوح`);
+  return {
+    month,
+    monthEnded: m.monthEnded,
+    status: m.close.status,
+    blockers: {
+      unpostedInventory: unposted.filter((u) => u.date >= from && u.date <= to).length,
+      treasury,
+      unresolvedCustomerMoney: m.checks.unresolvedRefunds,
+      unallocatedExpenses: unallocated.length,
+      supplierInconsistencies: obligations.filter((o) => o.paid < 0n).length,
+    },
+    provisionalOrders: m.orders.filter((o) => o.provisional).map((o) => ({ orderId: o.orderId, number: o.number, reasons: o.reasons.map((r) => PROVISIONAL_LABELS[r] ?? r) })),
+  };
+}
+
+/**
+ * «قفل الشهر نهائي»: after review, the month is LOCKED — nothing dated in it
+ * (payments, costs, expenses, deliveries, stock, treasury) and no order
+ * recognised in it can change until it is reopened. Stores a reproducible
+ * snapshot and the accounting policy. Provisional orders (costs not closed)
+ * need an explicit authorized treatment with a reason.
+ */
+export async function closePeriod(db: PrismaClient, actor: Actor, payload: { month: unknown; expectedVersion: unknown; acceptProvisional?: unknown; reason?: unknown }) {
+  assertPermission(actor, "periods:close");
+  if (!isValidMonth(payload.month)) bad("month", "اختار شهر صحيح");
+  const month = payload.month;
+  const review = await getPeriodCloseReview(db, actor, month);
+  if (!review.monthEnded) throw new AppError("CONFLICT", "الشهر لسه مخلصش");
+  if (review.status === "CLOSED") throw new AppError("CONFLICT", "الشهر ده مقفول بالفعل");
+  const b = review.blockers;
+  const problems = [
+    b.unpostedInventory ? `${b.unpostedInventory} حركة مخزن من غير تكلفة متسجلة` : null,
+    ...b.treasury,
+    b.unresolvedCustomerMoney ? `${b.unresolvedCustomerMoney} أوردر عليه فلوس عملاء محتاجة قرار (استرداد أو رصيد دائن)` : null,
+    b.unallocatedExpenses ? `${b.unallocatedExpenses} مصروف عام لسه متوزعش على الأقسام` : null,
+    b.supplierInconsistencies ? `${b.supplierInconsistencies} حساب مورد فيه رصيد مستخدم أكتر من المدفوع` : null,
+  ].filter((x): x is string => x !== null);
+  if (problems.length) throw new AppError("CONFLICT", `مينفعش تقفل الشهر: ${problems.join(" — ")}`, { fieldErrors: { _form: problems } });
+  const reason = typeof payload.reason === "string" ? payload.reason.trim() : "";
+  if (review.provisionalOrders.length > 0 && (payload.acceptProvisional !== true || reason.length < 3)) {
+    bad("acceptProvisional", `${review.provisionalOrders.length} أوردر ربحه لسه مبدئي (تكاليفه متقفلتش). اقفل تكاليفهم، أو أكّد إنك قابل نتيجتهم المبدئية واكتب السبب`);
+  }
+  const m = await getMonthlyClosing(db, actor, { month, basis: "DELIVERY" });
+  const departments = hasPermission(actor, "finance:department-profit") || hasPermission(actor, "finance:reports") ? await getDepartmentProfitability(db, actor, { from: m.from, to: m.to }) : null;
+  const snapshot = { ...snapshotOf(m), departments: departments ? JSON.stringify(departments.departments.map((d) => ({ id: d.departmentId, revenue: d.revenue, net: d.netResult }))) : null } as CloseSnapshot;
+  const policy = { recognition: "DELIVERY", matching: "costs follow their order", allocation: await getAllocationPolicy(db), overdue: "more than 10 calendar days after full delivery", provisionalAccepted: review.provisionalOrders.map((o) => o.number), provisionalReason: reason || null };
+  return db.$transaction(async (tx) => {
+    await lockPeriodExclusive(tx, month);
+    const existing = await tx.monthlyClose.findUnique({ where: { month }, select: { id: true, version: true } });
+    if ((existing?.version ?? 0) !== Number(payload.expectedVersion)) throw new AppError("CONFLICT", "حد عدّل حالة الشهر ده. حدّث الصفحة.");
+    const data = { status: "CLOSED" as const, basis: "DELIVERY", snapshot, policy, lockedAt: new Date(), lockedById: actor.id, confirmedById: actor.id, confirmedAt: new Date(), version: { increment: 1 } };
+    const row = existing
+      ? await tx.monthlyClose.update({ where: { id: existing.id, version: existing.version }, data, select: { id: true } })
+      : await tx.monthlyClose.create({ data: { month, ...data, version: 1 }, select: { id: true } });
+    await tx.monthlyCloseEvent.create({ data: { closeId: row.id, action: "CLOSED", reason: reason ? `قفل نهائي — ${reason}`.slice(0, 500) : "قفل نهائي", snapshot, byId: actor.id } });
+    await recordAudit(tx, { userId: actor.id, action: AUDIT_ACTIONS.PERIOD_CLOSED, entityType: "MonthlyClose", entityId: row.id, metadata: { month, policy, ...snapshot } });
+    return { closeId: row.id };
+  });
+}
+
+/** Reopens a CLOSED month (authorized, with a reason). Every close version stays in the history. */
+export async function reopenPeriod(db: PrismaClient, actor: Actor, payload: { month: unknown; expectedVersion: unknown; reason: unknown }) {
+  assertPermission(actor, "periods:close");
+  if (!isValidMonth(payload.month)) bad("month", "اختار شهر صحيح");
+  const reason = typeof payload.reason === "string" ? payload.reason.trim() : "";
+  if (reason.length < 3) bad("reason", "اكتب سبب فتح الشهر");
+  const month = payload.month;
+  return db.$transaction(async (tx) => {
+    await lockPeriodExclusive(tx, month);
+    const c = await tx.monthlyClose.findUnique({ where: { month } });
+    if (!c || c.status !== "CLOSED") throw new AppError("CONFLICT", "الشهر ده مش مقفول");
+    if (Number(payload.expectedVersion) !== c.version) throw new AppError("CONFLICT", "حد عدّل حالة الشهر ده. حدّث الصفحة.");
+    await tx.monthlyClose.update({ where: { id: c.id, version: c.version }, data: { status: "REOPENED", lockedAt: null, lockedById: null, version: { increment: 1 } } });
+    await tx.monthlyCloseEvent.create({ data: { closeId: c.id, action: "REOPENED", reason: reason.slice(0, 500), snapshot: c.snapshot ?? {}, byId: actor.id } });
+    await recordAudit(tx, { userId: actor.id, action: AUDIT_ACTIONS.PERIOD_REOPENED, entityType: "MonthlyClose", entityId: c.id, metadata: { month, reason, previousSnapshot: c.snapshot } });
     return { closeId: c.id };
   });
 }

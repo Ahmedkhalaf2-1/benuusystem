@@ -341,18 +341,18 @@ describe.skipIf(!hasTestDatabase)("work kinds, costs, suppliers & overdue alerts
 
   // ─── Overdue receivables ───
 
-  it("alerts 10 calendar days after FULL delivery while money remains; partial delivery, payment and corrections behave", async () => {
+  it("alerts MORE than 10 calendar days after FULL delivery (day 11) while money remains; partial delivery, payment and corrections behave", async () => {
     const { orderId } = await order([{ workKind: "HEAT_PRESS_FOR_OTHERS", name: "كبس", quantity: "10", unitPrice: "100", plain: true, designs: [] }], { receivedDate: daysAgo(30), deliveryDate: daysAgo(20), advance: "200", advancePaidAt: daysAgo(30) });
     const g = (await getOrderDetails(db, owner, orderId))!.groups[0]!;
     await recordReady(db, owner, { orderId, orderGroupId: g.id, quantity: "10", readyDate: daysAgo(15), idempotencyKey: randomUUID() });
     await recordDelivery(db, owner, { orderId, orderGroupId: g.id, quantity: "4", deliveredAt: daysAgo(14), idempotencyKey: randomUUID() });
     expect(await listOverdueReceivables(db, owner)).toEqual([]); // partial delivery never starts the countdown
 
-    const last = await recordDelivery(db, owner, { orderId, orderGroupId: g.id, quantity: "6", deliveredAt: daysAgo(10), idempotencyKey: randomUUID() });
+    const last = await recordDelivery(db, owner, { orderId, orderGroupId: g.id, quantity: "6", deliveredAt: daysAgo(11), idempotencyKey: randomUUID() });
     expect(await listOverdueReceivables(db, owner)).toEqual([
-      { orderId, number: 1, title: "شغل للغير", customerName: "مطبعة النور", fullDeliveryDate: daysAgo(10), daysSinceDelivery: 10, total: "1000.00", collected: "200.00", remaining: "800.00" },
+      { orderId, number: 1, title: "شغل للغير", customerName: "مطبعة النور", fullDeliveryDate: daysAgo(11), daysSinceDelivery: 11, total: "1000.00", collected: "200.00", remaining: "800.00" },
     ]);
-    // Day 9 isn't overdue yet.
+    // Exactly day 10 isn't overdue (Phase 3 rule: more than 10 days).
     expect(await listOverdueReceivables(db, owner, new Date(dateFromString(TODAY).getTime() - 86_400_000 + 12 * 3600_000))).toEqual([]);
 
     const part = await recordPayment(db, owner, { orderId, idempotencyKey: randomUUID(), amount: "300", paidAt: TODAY, method: "CASH" });

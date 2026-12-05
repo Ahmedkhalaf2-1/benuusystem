@@ -207,7 +207,12 @@ describe.skipIf(!hasTestDatabase)("production, delivery & POS (PostgreSQL)", () 
     const moves = await db.stockMovement.findMany({ where: { productId: roll } });
     expect(moves.map((m) => [m.type, m.quantity.toString()])).toEqual([["OPENING", "20"], ["CONSUMPTION", "-10.5"]]);
     expect((await db.stockBalance.findFirstOrThrow({ where: { productId: roll } })).onHand.toString()).toBe("9.5");
-    expect(await db.orderCost.count()).toBe(0);
+    // Phase 3: the ONE consumption is posted ONCE as the order's material cost (source = the movement),
+    // with no supplier (the debt is the purchase) — completing the order posted nothing more.
+    const consumption = moves.find((m) => m.type === "CONSUMPTION")!;
+    expect(await db.orderCost.findMany({ select: { sourceType: true, sourceId: true, supplierId: true, amount: true } })).toEqual([
+      { sourceType: "INVENTORY_MOVEMENT", sourceId: consumption.id, supplierId: null, amount: consumption.totalCost },
+    ]);
     expect(await reconcileBalances(db)).toEqual([]);
   });
 

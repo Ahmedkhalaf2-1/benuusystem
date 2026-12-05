@@ -217,8 +217,10 @@ describe.skipIf(!hasTestDatabase)("inventory & stock ledger (PostgreSQL)", () =>
     expect(moves.filter((m) => m.type === "PURCHASE_RECEIPT").every((m) => m.supplierId === supplierId && m.procurementId === proc!.id)).toBe(true);
     const done = (await listProcurements(db, owner, {}))[0]!;
     expect(done).toMatchObject({ status: "RECEIVED", obligation: "4000.00" });
-    // ONE obligation source (the purchase), no order cost rows, nothing to book twice.
-    expect(await db.orderCost.count()).toBe(0);
+    // ONE obligation source (the purchase). Phase 3: each consumption is posted once as an order
+    // cost (source = its movement), never with a supplier — so nothing can be owed twice.
+    const posted = await db.orderCost.findMany({ orderBy: { createdAt: "asc" }, select: { sourceType: true, sourceId: true, supplierId: true, amount: true } });
+    expect(posted).toEqual(moves.filter((m) => m.type === "CONSUMPTION").map((m) => ({ sourceType: "INVENTORY_MOVEMENT", sourceId: m.id, supplierId: null, amount: m.totalCost })));
     expect(await supplierObligations(db, owner)).toEqual([expect.objectContaining({ amount: "4000.00", purchases: 1 })]);
     await expectReconciled();
   });

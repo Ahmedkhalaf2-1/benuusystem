@@ -107,7 +107,19 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
   {
     key: "finance",
     label: "ملخص الفلوس",
-    items: [{ key: "finance:view-summary", label: "يشوف فلوس الشهر في الرئيسية", hint: "اللي اتحصّل واتدفع في الشهر لكل الشركة", kind: "read", sensitive: true }],
+    items: [
+      { key: "finance:view-summary", label: "يشوف فلوس الشهر في الرئيسية", hint: "اللي اتحصّل واتدفع في الشهر لكل الشركة", kind: "read", sensitive: true },
+      { key: "customers:view-balances", label: "يشوف حسابات العملاء", hint: "كشف الحساب والمتبقي والرصيد الدائن", kind: "read", sensitive: true },
+      { key: "payments:refund", label: "يرجّع فلوس لعميل / يعمل رصيد دائن", hint: "ومعالجة تخفيض فاتورة أقل من المدفوع", kind: "write", sensitive: true },
+      { key: "treasury:view", label: "يشوف أرصدة الخزنة والحسابات", kind: "read", sensitive: true },
+      { key: "treasury:transfer", label: "يحوّل بين حسابات الخزنة", kind: "write", sensitive: true },
+      { key: "costs:close", label: "يقفل ويفتح تكاليف الأوردر", kind: "write", sensitive: true },
+      { key: "budgets:manage", label: "يدير التكاليف الثابتة والموازنة", kind: "write", sensitive: true },
+      { key: "allocations:configure", label: "يوزّع المصاريف العامة على الأقسام", kind: "write", sensitive: true },
+      { key: "finance:department-profit", label: "يشوف ربحية الأقسام", kind: "read", sensitive: true },
+      { key: "periods:close", label: "يقفل ويفتح الشهر المحاسبي", kind: "write", sensitive: true },
+      { key: "finance:export", label: "ينزّل تقارير مالية CSV", hint: "كل تقرير محتاج صلاحية عرضه كمان", kind: "read", sensitive: true },
+    ],
   },
 ];
 

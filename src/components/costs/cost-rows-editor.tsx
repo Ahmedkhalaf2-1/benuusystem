@@ -29,6 +29,8 @@ type Row = {
   amount: string;
   supplierId: string;
   costDate: string;
+  /** Phase 3: confirmed as a separate purchase when the same material is already costed from inventory. */
+  separateFromInventory: boolean;
 };
 
 const newRow = (today: string, category: CostCategory = "MATERIALS"): Row => ({
@@ -42,6 +44,7 @@ const newRow = (today: string, category: CostCategory = "MATERIALS"): Row => ({
   amount: "",
   supplierId: "",
   costDate: today,
+  separateFromInventory: false,
 });
 
 /** Row total in piasters: quantity × unit cost (exact, half up), or the typed total; null while incomplete. */
@@ -88,6 +91,7 @@ export function CostRowsEditor({ orderId, items, suppliers, today }: { orderId: 
           amount: row.amount,
           supplierId: row.supplierId,
           costDate: row.costDate,
+          confirmSeparateFromInventory: row.separateFromInventory || undefined,
         })),
       );
       if (r && !r.ok) {
@@ -166,6 +170,12 @@ export function CostRowsEditor({ orderId, items, suppliers, today }: { orderId: 
                   ))}
                 </NativeSelect>
               </Field>
+              {e("confirmSeparateFromInventory") && (
+                <label className="flex items-start gap-2 rounded-xl bg-warning-soft p-2.5 text-sm sm:col-span-3" data-error="true">
+                  <input type="checkbox" className="mt-0.5 size-5" checked={r.separateFromInventory} onChange={(ev) => set(i, { separateFromInventory: ev.target.checked })} />
+                  <span>{e("confirmSeparateFromInventory")} — <b>أكّد إنها شراء منفصل</b></span>
+                </label>
+              )}
               <Field label="التاريخ" htmlFor={id("d")} error={e("costDate")}>
                 <Input id={id("d")} type="date" max={today} value={r.costDate} onChange={(ev) => set(i, { costDate: ev.target.value })} />
               </Field>

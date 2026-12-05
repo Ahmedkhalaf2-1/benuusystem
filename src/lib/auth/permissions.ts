@@ -117,6 +117,27 @@ export const PERMISSIONS = [
   "workflows:configure",
   /** «متابعة أوردرات DTF» (quantities; money parts need prices / costs permissions too). */
   "dtf:track",
+  // Financial & accounting (Phase 3)
+  /** Customer balances, statements and customer credit. */
+  "customers:view-balances",
+  /** Refunds to customers, customer credit, invoice reductions below what was collected. */
+  "payments:refund",
+  /** Treasury balances (read only). */
+  "treasury:view",
+  /** Transfers between treasury accounts. */
+  "treasury:transfer",
+  /** Close / reopen an order's costs; post inventory costs (reconciliation). */
+  "costs:close",
+  /** Fixed costs and monthly budgets. */
+  "budgets:manage",
+  /** Expense allocation policy and allocations of general expenses. */
+  "allocations:configure",
+  /** Department profitability (company-wide view of every department). */
+  "finance:department-profit",
+  /** Close / reopen accounting months. */
+  "periods:close",
+  /** Download financial CSV exports. */
+  "finance:export",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -168,6 +189,16 @@ export const STAFF_GRANTABLE = [
   "procurement:manage",
   "workflows:configure",
   "dtf:track",
+  "customers:view-balances",
+  "payments:refund",
+  "treasury:view",
+  "treasury:transfer",
+  "costs:close",
+  "budgets:manage",
+  "allocations:configure",
+  "finance:department-profit",
+  "periods:close",
+  "finance:export",
 ] as const satisfies readonly Permission[];
 
 export type GrantablePermission = (typeof STAFF_GRANTABLE)[number];
@@ -205,6 +236,15 @@ export const PERMISSION_REQUIRES: Partial<Record<GrantablePermission, readonly G
   "inventory:consume": ["inventory:view", "orders:view"],
   "procurement:manage": ["inventory:view", "suppliers:view"],
   "dtf:track": ["orders:view"],
+  "customers:view-balances": ["customers:view", "payments:view"],
+  "payments:refund": ["payments:record", "customers:view-balances"],
+  "treasury:transfer": ["treasury:view"],
+  "costs:close": ["costs:view"],
+  "budgets:manage": ["expenses:view"],
+  "allocations:configure": ["expenses:view", "finance:department-profit"],
+  "finance:department-profit": ["orders:view-prices", "costs:view"],
+  "periods:close": ["finance:department-profit", "expenses:view", "treasury:view"],
+  "finance:export": [],
 };
 
 export function isGrantable(key: string): key is GrantablePermission {

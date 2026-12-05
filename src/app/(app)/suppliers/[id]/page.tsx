@@ -73,6 +73,10 @@ export default async function SupplierPage(props: PageProps<"/suppliers/[id]">) 
         }
       />
 
+      <Link href={`/suppliers/${supplier.id}/account`} className="flex min-h-12 items-center justify-between rounded-2xl border border-line bg-surface px-4 font-semibold hover:bg-well" data-testid="supplier-account-link">
+        حساب المورد (مشتريات المخزن + الخدمات) والدفع
+        <span aria-hidden="true">←</span>
+      </Link>
       <section className="rounded-2xl bg-surface border border-line p-4">
         <dl className="grid grid-cols-3 gap-2 text-center">
           <div className="rounded-2xl bg-well p-3">

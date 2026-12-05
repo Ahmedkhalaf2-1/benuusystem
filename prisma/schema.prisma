@@ -111,6 +111,22 @@ model User {
   placementHandoversRecorded PlacementHandover[]      @relation("PlacementHandoverBy")
   placementHandoversVoided   PlacementHandover[]      @relation("PlacementHandoverVoidedBy")
   shortagesVoided            ItemShortage[]           @relation("ShortageVoidedBy")
+  // Phase 3 — financial
+  financialAttachments       FinancialAttachment[]    @relation("FinancialAttachmentBy")
+  customerReceipts           CustomerReceipt[]        @relation("CustomerReceiptBy")
+  customerReceiptsVoided     CustomerReceipt[]        @relation("CustomerReceiptVoidedBy")
+  customerCreditEntries      CustomerCreditEntry[]    @relation("CustomerCreditBy")
+  customerCreditVoided       CustomerCreditEntry[]    @relation("CustomerCreditVoidedBy")
+  supplierPayments           SupplierPayment[]        @relation("SupplierPaymentBy")
+  supplierPaymentsVoided     SupplierPayment[]        @relation("SupplierPaymentVoidedBy")
+  supplierCreditEntries      SupplierCreditEntry[]    @relation("SupplierCreditBy")
+  supplierCreditVoided       SupplierCreditEntry[]    @relation("SupplierCreditVoidedBy")
+  costAllocationsSet         OrderCostAllocation[]    @relation("CostAllocationBy")
+  expenseCategoriesCreated   ExpenseCategoryOption[]  @relation("ExpenseCategoryBy")
+  expenseAllocationsSet      ExpenseAllocation[]      @relation("ExpenseAllocationBy")
+  budgetLines                BudgetLine[]             @relation("BudgetLineBy")
+  financeSettings            FinanceSetting[]         @relation("FinanceSettingBy")
+  monthlyClosesLocked        MonthlyClose[]           @relation("MonthlyCloseLockedBy")
 
   @@map("users")
 }
@@ -189,6 +205,8 @@ model Customer {
   createdBy    User          @relation("CustomerCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
   orders       Order[]
   designAssets DesignAsset[]
+  receipts      CustomerReceipt[]
+  creditEntries CustomerCreditEntry[]
 
   @@index([name])
   @@index([phone])
@@ -233,6 +251,12 @@ enum PaymentMethod {
   BANK_TRANSFER
   INSTAPAY
   OTHER
+  /// Phase 3: e-wallet.
+  VODAFONE_CASH
+  /// Phase 3: settled from the customer's credit (no cash moves).
+  CUSTOMER_CREDIT
+  /// Phase 3: settled from a supplier credit (no cash moves).
+  SUPPLIER_CREDIT
 }
 
 /// Who besides the owner may see an order («ظهور الأوردر للعمال»).
@@ -317,6 +341,7 @@ model Order {
   stockMoves         StockMovement[]
   dependencies       ItemDependency[]
   placementHandovers PlacementHandover[]
+  creditEntries      CustomerCreditEntry[]
 
   @@index([customerId])
   @@index([status, deliveryDate])
@@ -405,6 +430,7 @@ model OrderGroup {
   dependents         ItemDependency[]          @relation("DependencySource")
   /// The manufactured item whose garments this decoration item works on (null = customer-supplied / independent).
   dependsOn          ItemDependency?           @relation("DependencyDependent")
+  costAllocations    OrderCostAllocation[]
 
   @@unique([orderId, position])
   @@index([departmentId])
@@ -437,6 +463,10 @@ model Department {
   members     DepartmentMember[]
   valueShares OrderGroupValueShare[]
   costs       OrderCost[]
+  expenses           GeneralExpense[]
+  expenseAllocations ExpenseAllocation[]
+  costAllocations    OrderCostAllocation[]
+  budgetLines        BudgetLine[]
 
   @@map("departments")
 }
@@ -511,8 +541,18 @@ model OrderPayment {
   recordedBy User              @relation("PaymentRecordedBy", fields: [recordedById], references: [id], onDelete: Restrict)
   voidedBy   User?             @relation("PaymentVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
   account    FinancialAccount? @relation("OrderPaymentAccount", fields: [accountId], references: [id], onDelete: Restrict)
+  /// Phase 3: the customer receipt this allocation belongs to (one receipt → several invoices).
+  receiptId    String?              @map("receipt_id") @db.Uuid
+  /// Bank / wallet transaction reference.
+  reference    String?              @db.VarChar(80)
+  attachmentId String?              @map("attachment_id") @db.Uuid
+  receipt      CustomerReceipt?     @relation(fields: [receiptId], references: [id], onDelete: Restrict)
+  attachment   FinancialAttachment? @relation("OrderPaymentAttachment", fields: [attachmentId], references: [id], onDelete: Restrict)
+  /// The credit entry when this payment was settled from customer credit (method CUSTOMER_CREDIT).
+  creditApplication CustomerCreditEntry? @relation("CreditAppliedPayment")
 
   @@index([orderId])
+  @@index([receiptId])
   @@index([paidAt])
   @@index([accountId, paidAt])
   @@map("order_payments")
@@ -544,6 +584,8 @@ model Supplier {
   defaultFor   ProductPreset[] @relation("ProductDefaultSupplier")
   procurements Procurement[]
   stockMoves   StockMovement[]
+  payments      SupplierPayment[]
+  creditEntries SupplierCreditEntry[]
 
   @@index([name])
   @@index([phone])
@@ -604,7 +646,20 @@ model OrderCost {
   recordedBy User                @relation("OrderCostRecordedBy", fields: [recordedById], references: [id], onDelete: Restrict)
   voidedBy   User?               @relation("OrderCostVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
   payments   OutgoingPayment[]
+  /// Phase 3: where an automatically posted cost comes from — "INVENTORY_MOVEMENT" + the stock movement id.
+  /// Null = entered by a person. Unique pair: one economic event is posted once.
+  sourceType          String?               @map("source_type") @db.VarChar(30)
+  sourceId            String?               @map("source_id") @db.Uuid
+  /// Shared order cost (no item, no department): how it is split for department results. Null = not allocated yet.
+  allocationMethod    String?               @map("allocation_method") @db.VarChar(20)
+  /// Set when a person confirmed a manual material cost that looks like an inventory cost of the same item.
+  duplicateConfirmedAt DateTime?            @map("duplicate_confirmed_at") @db.Timestamptz(3)
+  attachmentId        String?               @map("attachment_id") @db.Uuid
+  attachment          FinancialAttachment?  @relation("OrderCostAttachment", fields: [attachmentId], references: [id], onDelete: Restrict)
+  allocations         OrderCostAllocation[]
+  creditSources       SupplierCreditEntry[] @relation("SupplierCreditSourceCost")
 
+  @@unique([sourceType, sourceId])
   @@index([orderId])
   @@index([supplierId])
   @@index([departmentId])
@@ -654,8 +709,20 @@ model GeneralExpense {
   voidedBy   User?             @relation("ExpenseVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
   recurring  RecurringExpense? @relation(fields: [recurringId], references: [id], onDelete: Restrict)
   payments   OutgoingPayment[]
+  /// Phase 3: owning department (null = general company expense, allocated explicitly).
+  departmentId      String?                @map("department_id") @db.Uuid
+  /// Configurable category (the enum above stays for legacy rows and reports).
+  categoryOptionId  String?                @map("category_option_id") @db.Uuid
+  /// Equipment / asset purchase: kept out of operating results until an accountant decides its treatment.
+  isCapital         Boolean                @default(false) @map("is_capital")
+  attachmentId      String?                @map("attachment_id") @db.Uuid
+  department        Department?            @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  categoryOption    ExpenseCategoryOption? @relation(fields: [categoryOptionId], references: [id], onDelete: Restrict)
+  attachment        FinancialAttachment?   @relation("ExpenseAttachment", fields: [attachmentId], references: [id], onDelete: Restrict)
+  allocations       ExpenseAllocation[]
 
   @@unique([recurringId, recurringMonth])
+  @@index([departmentId, expenseDate])
   @@index([expenseDate])
   @@index([category, expenseDate])
   @@map("general_expenses")
@@ -688,7 +755,19 @@ model OutgoingPayment {
   worker     Worker?           @relation(fields: [workerId], references: [id], onDelete: Restrict)
   recordedBy User              @relation("OutgoingPaymentRecordedBy", fields: [recordedById], references: [id], onDelete: Restrict)
   voidedBy   User?             @relation("OutgoingPaymentVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
+  /// Phase 3: an inventory purchase (its received goods are the obligation).
+  procurementId     String?               @map("procurement_id") @db.Uuid
+  /// Phase 3: the supplier payment this allocation belongs to (one payment → several obligations).
+  supplierPaymentId String?               @map("supplier_payment_id") @db.Uuid
+  reference         String?               @db.VarChar(80)
+  attachmentId      String?               @map("attachment_id") @db.Uuid
+  procurement       Procurement?          @relation(fields: [procurementId], references: [id], onDelete: Restrict)
+  supplierPayment   SupplierPayment?      @relation(fields: [supplierPaymentId], references: [id], onDelete: Restrict)
+  attachment        FinancialAttachment?  @relation("OutgoingPaymentAttachment", fields: [attachmentId], references: [id], onDelete: Restrict)
+  creditApplication SupplierCreditEntry?  @relation("SupplierCreditAppliedPayment")
 
+  @@index([procurementId])
+  @@index([supplierPaymentId])
   @@index([orderCostId])
   @@index([expenseId])
   @@index([workerId, paidAt])
@@ -1075,6 +1154,10 @@ model FinancialAccount {
   movementsFrom    TreasuryMovement[]       @relation("MovementAccount")
   movementsTo      TreasuryMovement[]       @relation("MovementToAccount")
   reconciliations  TreasuryReconciliation[]
+  customerReceipts CustomerReceipt[]
+  customerCredits  CustomerCreditEntry[]
+  supplierPayments SupplierPayment[]
+  supplierCredits  SupplierCreditEntry[]
 
   @@map("financial_accounts")
 }
@@ -1273,6 +1356,8 @@ model RecurringExpense {
 enum MonthlyCloseStatus {
   CONFIRMED
   REOPENED
+  /// Phase 3: final close — records dated in the month are locked until reopened.
+  CLOSED
 }
 
 /// The owner's review of one month («قفل الشهر»). It does NOT lock any data
@@ -1297,6 +1382,11 @@ model MonthlyClose {
 
   confirmedBy User?               @relation("MonthlyCloseConfirmedBy", fields: [confirmedById], references: [id], onDelete: Restrict)
   events      MonthlyCloseEvent[]
+  /// Phase 3 final close: when / by whom the month was locked, and the accounting policy used.
+  lockedAt    DateTime?          @map("locked_at") @db.Timestamptz(3)
+  lockedById  String?            @map("locked_by_id") @db.Uuid
+  policy      Json?
+  lockedBy    User?              @relation("MonthlyCloseLockedBy", fields: [lockedById], references: [id], onDelete: Restrict)
 
   @@map("monthly_closes")
 }
@@ -1596,6 +1686,8 @@ model Procurement {
   createdBy   User                 @relation("ProcurementBy", fields: [createdById], references: [id], onDelete: Restrict)
   cancelledBy User?                @relation("ProcurementCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict)
   receipts    StockMovement[]
+  payments      OutgoingPayment[]
+  creditSources SupplierCreditEntry[] @relation("SupplierCreditSourceProcurement")
 
   @@index([productId, status])
   @@index([supplierId])
@@ -1789,4 +1881,281 @@ model PlacementHandover {
   @@index([orderId])
   @@index([orderGroupId, placementId])
   @@map("placement_handovers")
+}
+
+// ───────────────────────────── Phase 3: financial & accounting ─────────────────────────────
+//
+// Extends the existing ledgers (order payments, order costs, outgoing payments,
+// expenses, treasury) — no parallel accounting system. See docs/financial-accounting.md.
+
+/// A private file proving a money event (payment proof, supplier invoice, expense receipt).
+/// Stored like design files (content-addressed, outside public/), served only through authorized routes.
+model FinancialAttachment {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  /// PAYMENT_PROOF | SUPPLIER_DOCUMENT | EXPENSE_RECEIPT | OTHER
+  kind         String   @db.VarChar(30)
+  storageKey   String   @map("storage_key") @db.VarChar(120)
+  sha256       String   @db.Char(64)
+  mimeType     String   @map("mime_type") @db.VarChar(60)
+  sizeBytes    Int      @map("size_bytes")
+  originalName String   @map("original_name") @db.VarChar(200)
+  uploadedById String   @map("uploaded_by_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  uploadedBy       User               @relation("FinancialAttachmentBy", fields: [uploadedById], references: [id], onDelete: Restrict)
+  orderPayments    OrderPayment[]     @relation("OrderPaymentAttachment")
+  outgoingPayments OutgoingPayment[]  @relation("OutgoingPaymentAttachment")
+  orderCosts       OrderCost[]        @relation("OrderCostAttachment")
+  expenses         GeneralExpense[]   @relation("ExpenseAttachment")
+  customerReceipts CustomerReceipt[]
+  customerCredits  CustomerCreditEntry[]
+  supplierPayments SupplierPayment[]
+  supplierCredits  SupplierCreditEntry[]
+
+  @@index([sha256])
+  @@map("financial_attachments")
+}
+
+/// One amount received from a customer, allocated to one or several invoices
+/// (order_payments rows with receipt_id) and/or kept as customer credit
+/// (an ADVANCE credit entry). The header moves no money by itself: the treasury
+/// counts its allocations and its advance, each exactly once.
+model CustomerReceipt {
+  id             String        @id @default(uuid(7)) @db.Uuid
+  customerId     String        @map("customer_id") @db.Uuid
+  amount         Decimal       @db.Decimal(12, 2)
+  paidAt         DateTime      @map("paid_at") @db.Date
+  method         PaymentMethod
+  accountId      String?       @map("account_id") @db.Uuid
+  reference      String?       @db.VarChar(80)
+  attachmentId   String?       @map("attachment_id") @db.Uuid
+  notes          String?       @db.VarChar(500)
+  idempotencyKey String        @unique @map("idempotency_key") @db.Uuid
+  recordedById   String        @map("recorded_by_id") @db.Uuid
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  voidedAt       DateTime?     @map("voided_at") @db.Timestamptz(3)
+  voidedById     String?       @map("voided_by_id") @db.Uuid
+  voidReason     String?       @map("void_reason") @db.VarChar(300)
+
+  customer      Customer              @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  account       FinancialAccount?     @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  attachment    FinancialAttachment?  @relation(fields: [attachmentId], references: [id], onDelete: Restrict)
+  recordedBy    User                  @relation("CustomerReceiptBy", fields: [recordedById], references: [id], onDelete: Restrict)
+  voidedBy      User?                 @relation("CustomerReceiptVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
+  allocations   OrderPayment[]
+  creditEntries CustomerCreditEntry[]
+
+  @@index([customerId, paidAt])
+  @@map("customer_receipts")
+}
+
+/// Customer credit ledger. Kinds:
+///  ADVANCE     + credit, cash IN  (part of a receipt not applied to any invoice)
+///  FROM_ORDER  + credit, no cash  (an order's excess payment kept as credit — explicit decision)
+///  APPLY       − credit, no cash  (credit used to pay an order: order_payment_id, method CUSTOMER_CREDIT)
+///  REFUND      cash OUT to the customer: from an order's excess (order_id) or from credit (no order)
+model CustomerCreditEntry {
+  id             String         @id @default(uuid(7)) @db.Uuid
+  customerId     String         @map("customer_id") @db.Uuid
+  kind           String         @db.VarChar(20)
+  amount         Decimal        @db.Decimal(12, 2)
+  entryDate      DateTime       @map("entry_date") @db.Date
+  orderId        String?        @map("order_id") @db.Uuid
+  orderPaymentId String?        @unique @map("order_payment_id") @db.Uuid
+  receiptId      String?        @map("receipt_id") @db.Uuid
+  accountId      String?        @map("account_id") @db.Uuid
+  method         PaymentMethod?
+  reference      String?        @db.VarChar(80)
+  attachmentId   String?        @map("attachment_id") @db.Uuid
+  reason         String?        @db.VarChar(500)
+  idempotencyKey String         @unique @map("idempotency_key") @db.Uuid
+  recordedById   String         @map("recorded_by_id") @db.Uuid
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  voidedAt       DateTime?      @map("voided_at") @db.Timestamptz(3)
+  voidedById     String?        @map("voided_by_id") @db.Uuid
+  voidReason     String?        @map("void_reason") @db.VarChar(300)
+
+  customer     Customer             @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  order        Order?               @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  orderPayment OrderPayment?        @relation("CreditAppliedPayment", fields: [orderPaymentId], references: [id], onDelete: Restrict)
+  receipt      CustomerReceipt?     @relation(fields: [receiptId], references: [id], onDelete: Restrict)
+  account      FinancialAccount?    @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  attachment   FinancialAttachment? @relation(fields: [attachmentId], references: [id], onDelete: Restrict)
+  recordedBy   User                 @relation("CustomerCreditBy", fields: [recordedById], references: [id], onDelete: Restrict)
+  voidedBy     User?                @relation("CustomerCreditVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
+
+  @@index([customerId, entryDate])
+  @@index([orderId])
+  @@index([accountId, entryDate])
+  @@map("customer_credit_entries")
+}
+
+/// One amount paid to a supplier, allocated to one or several obligations
+/// (outgoing_payments rows with supplier_payment_id). Fully allocated: no
+/// unallocated supplier advances (documented decision).
+model SupplierPayment {
+  id             String        @id @default(uuid(7)) @db.Uuid
+  supplierId     String        @map("supplier_id") @db.Uuid
+  amount         Decimal       @db.Decimal(12, 2)
+  paidAt         DateTime      @map("paid_at") @db.Date
+  method         PaymentMethod
+  accountId      String?       @map("account_id") @db.Uuid
+  reference      String?       @db.VarChar(80)
+  attachmentId   String?       @map("attachment_id") @db.Uuid
+  notes          String?       @db.VarChar(500)
+  idempotencyKey String        @unique @map("idempotency_key") @db.Uuid
+  recordedById   String        @map("recorded_by_id") @db.Uuid
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  voidedAt       DateTime?     @map("voided_at") @db.Timestamptz(3)
+  voidedById     String?       @map("voided_by_id") @db.Uuid
+  voidReason     String?       @map("void_reason") @db.VarChar(300)
+
+  supplier    Supplier             @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  account     FinancialAccount?    @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  attachment  FinancialAttachment? @relation(fields: [attachmentId], references: [id], onDelete: Restrict)
+  recordedBy  User                 @relation("SupplierPaymentBy", fields: [recordedById], references: [id], onDelete: Restrict)
+  voidedBy    User?                @relation("SupplierPaymentVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
+  allocations OutgoingPayment[]
+
+  @@index([supplierId, paidAt])
+  @@map("supplier_payments")
+}
+
+/// Supplier credit movements. A credit exists when an obligation is paid above
+/// its current value (e.g. goods returned after payment). Kinds:
+///  APPLY   the excess of a source obligation settles another obligation (outgoing_payment_id, method SUPPLIER_CREDIT; no cash)
+///  REFUND  the supplier pays the excess back (cash IN, account)
+model SupplierCreditEntry {
+  id                  String         @id @default(uuid(7)) @db.Uuid
+  supplierId          String         @map("supplier_id") @db.Uuid
+  kind                String         @db.VarChar(20)
+  amount              Decimal        @db.Decimal(12, 2)
+  entryDate           DateTime       @map("entry_date") @db.Date
+  sourceCostId        String?        @map("source_cost_id") @db.Uuid
+  sourceProcurementId String?        @map("source_procurement_id") @db.Uuid
+  outgoingPaymentId   String?        @unique @map("outgoing_payment_id") @db.Uuid
+  accountId           String?        @map("account_id") @db.Uuid
+  method              PaymentMethod?
+  reference           String?        @db.VarChar(80)
+  attachmentId        String?        @map("attachment_id") @db.Uuid
+  reason              String?        @db.VarChar(500)
+  idempotencyKey      String         @unique @map("idempotency_key") @db.Uuid
+  recordedById        String         @map("recorded_by_id") @db.Uuid
+  createdAt           DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  voidedAt            DateTime?      @map("voided_at") @db.Timestamptz(3)
+  voidedById          String?        @map("voided_by_id") @db.Uuid
+  voidReason          String?        @map("void_reason") @db.VarChar(300)
+
+  supplier          Supplier             @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  sourceCost        OrderCost?           @relation("SupplierCreditSourceCost", fields: [sourceCostId], references: [id], onDelete: Restrict)
+  sourceProcurement Procurement?         @relation("SupplierCreditSourceProcurement", fields: [sourceProcurementId], references: [id], onDelete: Restrict)
+  outgoingPayment   OutgoingPayment?     @relation("SupplierCreditAppliedPayment", fields: [outgoingPaymentId], references: [id], onDelete: Restrict)
+  account           FinancialAccount?    @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  attachment        FinancialAttachment? @relation(fields: [attachmentId], references: [id], onDelete: Restrict)
+  recordedBy        User                 @relation("SupplierCreditBy", fields: [recordedById], references: [id], onDelete: Restrict)
+  voidedBy          User?                @relation("SupplierCreditVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
+
+  @@index([supplierId, entryDate])
+  @@index([accountId, entryDate])
+  @@map("supplier_credit_entries")
+}
+
+/// Snapshot of how a SHARED order cost (transport…) is split over the order's
+/// items for department results. Replaced only while the order's costs are
+/// open; the previous split is kept (voided_at) for history.
+model OrderCostAllocation {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  orderCostId  String    @map("order_cost_id") @db.Uuid
+  orderGroupId String    @map("order_group_id") @db.Uuid
+  departmentId String?   @map("department_id") @db.Uuid
+  amount       Decimal   @db.Decimal(12, 2)
+  method       String    @db.VarChar(20)
+  setById      String    @map("set_by_id") @db.Uuid
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  voidedAt     DateTime? @map("voided_at") @db.Timestamptz(3)
+
+  orderCost  OrderCost   @relation(fields: [orderCostId], references: [id], onDelete: Restrict)
+  orderGroup OrderGroup  @relation(fields: [orderGroupId], references: [id], onDelete: Restrict)
+  department Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  setBy      User        @relation("CostAllocationBy", fields: [setById], references: [id], onDelete: Restrict)
+
+  @@index([orderCostId])
+  @@index([departmentId])
+  @@map("order_cost_allocations")
+}
+
+/// Configurable expense categories («بنود المصاريف»), added inline by authorized users.
+model ExpenseCategoryOption {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  name        String   @unique @db.VarChar(80)
+  /// The legacy enum value reports group it under (OTHER for new categories).
+  legacyCode  String   @default("OTHER") @map("legacy_code") @db.VarChar(30)
+  /// OPERATING | FIXED | CAPITAL — the default class of expenses in this category.
+  kind        String   @default("OPERATING") @db.VarChar(20)
+  isActive    Boolean  @default(true) @map("is_active")
+  createdById String?  @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  createdBy   User?            @relation("ExpenseCategoryBy", fields: [createdById], references: [id], onDelete: Restrict)
+  expenses    GeneralExpense[]
+  budgetLines BudgetLine[]
+
+  @@map("expense_categories")
+}
+
+/// Snapshot of how one GENERAL expense is split over departments (exactly its
+/// amount, deterministic rounding). Re-allocating keeps the previous rows (voided_at).
+model ExpenseAllocation {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  expenseId    String    @map("expense_id") @db.Uuid
+  departmentId String    @map("department_id") @db.Uuid
+  amount       Decimal   @db.Decimal(12, 2)
+  /// EQUAL | PERCENT | REVENUE | DIRECT_COST | MANUAL
+  method       String    @db.VarChar(20)
+  /// The inputs used (percentages, revenue / cost bases, month) — reproducible.
+  basis        Json
+  setById      String    @map("set_by_id") @db.Uuid
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  voidedAt     DateTime? @map("voided_at") @db.Timestamptz(3)
+
+  expense    GeneralExpense @relation(fields: [expenseId], references: [id], onDelete: Restrict)
+  department Department     @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  setBy      User           @relation("ExpenseAllocationBy", fields: [setById], references: [id], onDelete: Restrict)
+
+  @@index([expenseId])
+  @@index([departmentId])
+  @@map("expense_allocations")
+}
+
+/// Monthly budget («الموازنة»): a plan, never an expense and never money.
+model BudgetLine {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  month        String   @db.Char(7)
+  categoryId   String   @map("category_id") @db.Uuid
+  departmentId String?  @map("department_id") @db.Uuid
+  description  String   @default("") @db.VarChar(200)
+  amount       Decimal  @db.Decimal(12, 2)
+  notes        String?  @db.VarChar(500)
+  createdById  String   @map("created_by_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  category   ExpenseCategoryOption @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  department Department?           @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  createdBy  User                  @relation("BudgetLineBy", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([month])
+  @@map("budget_lines")
+}
+
+/// Owner-configurable accounting settings (e.g. the default expense allocation policy).
+model FinanceSetting {
+  key         String   @id @db.VarChar(60)
+  value       Json
+  updatedById String   @map("updated_by_id") @db.Uuid
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  updatedBy User @relation("FinanceSettingBy", fields: [updatedById], references: [id], onDelete: Restrict)
+
+  @@map("finance_settings")
 }

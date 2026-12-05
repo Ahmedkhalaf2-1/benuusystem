@@ -1,3 +1,4 @@
+import { assertOrderPeriodOpen, assertPeriodOpen } from "./period-lock";
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@/generated/prisma/client";
 import type { CostCategory, PaymentMethod } from "@/generated/prisma/enums";
@@ -71,6 +72,7 @@ export async function recordOrderCost(
     return await db.$transaction(async (tx) => {
       // Same entry point as «التكاليف»: order lock, access, refused while the costs are closed.
       const order = { id: input.orderId, ...(await openOrderForCost(tx, actor, input.orderId)) };
+      await assertPeriodOpen(tx, input.costDate, "التكلفة");
 
       // A department-tagged cost must be work of that department on this order.
       if (input.departmentId) {
@@ -151,6 +153,11 @@ export async function voidOrderCost(db: PrismaClient, actor: Actor, payload: { i
     const cost = await lockPayable(tx, "cost", id);
     if (!cost) throw new AppError("NOT_FOUND", "التكلفة مش موجودة");
     if (cost.voided) throw new AppError("CONFLICT", "التكلفة دي ملغية بالفعل");
+    const head = await tx.orderCost.findUniqueOrThrow({ where: { id }, select: { sourceType: true, costDate: true, orderId: true } });
+    // Inventory costs follow their stock movement: reversing the movement posts the negative cost.
+    if (head.sourceType) throw new AppError("CONFLICT", "دي تكلفة خامة من المخزن — ألغِ حركة المخزن نفسها (وتكلفتها هتترجع تلقائي)");
+    await assertPeriodOpen(tx, head.costDate, "إلغاء التكلفة");
+    await assertOrderPeriodOpen(tx, head.orderId);
     if ((await sumPaidFor(tx, "cost", id)) > 0n) {
       throw new AppError("CONFLICT", "التكلفة دي عليها مدفوعات. ألغِ المدفوعات الأول لو كانت غلط.");
     }

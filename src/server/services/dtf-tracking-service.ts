@@ -56,6 +56,9 @@ export type DtfRow = {
   materialCostPerMeter?: string | null;
   materialCost?: string | null;
   supplierObligation?: string | null;
+  /** Phase 3: paid to the supplier against these purchases (net of credits) and still owed. */
+  supplierPaid?: string | null;
+  supplierRemaining?: string | null;
   /** Order-level (the whole invoice), labelled as such. */
   orderPaid?: string | null;
   orderOutstanding?: string | null;
@@ -118,8 +121,10 @@ export async function getDtfTracking(db: DbClient, actor: Actor, filters: DtfFil
       fileWidthMm: true,
       measuredQuantity: true,
       order: { select: { id: true, number: true, code: true, receivedDate: true, totalPrice: true, customer: { select: { name: true } }, _count: { select: { groups: true } } } },
-      stockMoves: { where: dtfIds.length ? { productId: { in: dtfIds } } : { id: { in: [] } }, select: { type: true, quantity: true, totalCost: true, supplierId: true, procurementId: true } },
-      procurements: { select: { id: true, unitCost: true, supplier: { select: { id: true, name: true } }, receipts: { select: { quantity: true } } } },
+      stockMoves: { where: dtfIds.length ? { productId: { in: dtfIds } } : { id: { in: [] } }, select: { id: true, type: true, quantity: true, totalCost: true, supplierId: true, procurementId: true } },
+      procurements: { select: { id: true, unitCost: true, supplier: { select: { id: true, name: true } }, receipts: { where: { type: { in: ["PURCHASE_RECEIPT", "RETURN", "REVERSAL"] } }, select: { quantity: true } }, payments: { where: { voidedAt: null }, select: { amount: true } }, creditSources: { where: { voidedAt: null }, select: { amount: true } } } },
+      // Phase 3: the material cost actually POSTED to the order (net of reversals / returns).
+      costs: { where: { sourceType: "INVENTORY_MOVEMENT", voidedAt: null }, select: { amount: true, sourceId: true } },
     },
     orderBy: [{ order: { receivedDate: "desc" } }, { order: { number: "desc" } }, { position: "asc" }],
     take: 500,
@@ -134,7 +139,9 @@ export async function getDtfTracking(db: DbClient, actor: Actor, filters: DtfFil
     const kind: DtfKind = paper ? "PAPER" : posSale ? "POS" : "GARMENT";
     if (filters.kind && filters.kind !== kind) continue;
     const consumedMilli = -g.stockMoves.filter((m) => m.type === "CONSUMPTION" || m.type === "POS_SALE").reduce((s, m) => s + decimalToMilli(m.quantity), 0n);
-    const costCents = g.stockMoves.filter((m) => m.type === "CONSUMPTION" || m.type === "POS_SALE").reduce((s, m) => s + (m.totalCost ? toCents(m.totalCost) : 0n), 0n);
+    const dtfMoveIds = new Set(g.stockMoves.map((m) => m.id));
+    const costCents = g.costs.filter((c) => dtfMoveIds.has(c.sourceId!)).reduce((s, c) => s + toCents(c.amount), 0n);
+    const supplierPaid = g.procurements.reduce((s, p) => s + p.payments.reduce((x, y) => x + toCents(y.amount), 0n) - p.creditSources.reduce((x, y) => x + toCents(y.amount), 0n), 0n);
     const purchasedMilli = g.procurements.reduce((s, p) => s + p.receipts.reduce((x, r) => x + decimalToMilli(r.quantity), 0n), 0n);
     const obligation = g.procurements.reduce((s, p) => s + lineCostCents(p.receipts.reduce((x, r) => x + decimalToMilli(r.quantity), 0n), cost4FromDecimal(p.unitCost)!), 0n);
     const suppliers = [...new Set(g.procurements.map((p) => p.supplier?.name).filter((x): x is string => Boolean(x)))];
@@ -175,6 +182,8 @@ export async function getDtfTracking(db: DbClient, actor: Actor, filters: DtfFil
             materialCost: consumedMilli > 0n ? centsToDecimalString(costCents) : null,
             materialCostPerMeter: consumedMilli > 0n ? centsToDecimalString((costCents * 1000n + consumedMilli / 2n) / consumedMilli) : null,
             supplierObligation: purchasedMilli > 0n ? centsToDecimalString(obligation) : null,
+            supplierPaid: purchasedMilli > 0n ? centsToDecimalString(supplierPaid) : null,
+            supplierRemaining: purchasedMilli > 0n ? centsToDecimalString(obligation - supplierPaid > 0n ? obligation - supplierPaid : 0n) : null,
           }
         : {}),
       ...(payments ? { orderPaid: centsToDecimalString(orderPaid), orderOutstanding: centsToDecimalString(total - orderPaid > 0n ? total - orderPaid : 0n) } : {}),
@@ -191,7 +200,7 @@ export async function getDtfTracking(db: DbClient, actor: Actor, filters: DtfFil
       consumed: milliToString(sum((r) => r.consumed)),
       purchased: milliToString(sum((r) => r.purchased)),
       ...(prices ? { sales: centsToDecimalString(sumCents((r) => r.salesAmount)) } : {}),
-      ...(costs ? { materialCost: centsToDecimalString(sumCents((r) => r.materialCost)), supplierObligation: centsToDecimalString(sumCents((r) => r.supplierObligation)) } : {}),
+      ...(costs ? { materialCost: centsToDecimalString(sumCents((r) => r.materialCost)), supplierObligation: centsToDecimalString(sumCents((r) => r.supplierObligation)), supplierPaid: centsToDecimalString(sumCents((r) => r.supplierPaid)), supplierRemaining: centsToDecimalString(sumCents((r) => r.supplierRemaining)) } : {}),
     },
   };
 }
@@ -214,7 +223,7 @@ export function dtfCsv(data: Awaited<ReturnType<typeof getDtfTracking>>): string
     ["المشترى", (r) => r.purchased],
     ["المورد", (r) => r.suppliers.join(" / ")],
     ...(prices ? ([["سعر المتر", (r) => r.pricePerMeter], ["قيمة البيع", (r) => r.salesAmount]] as [string, (r: DtfRow) => string | null | undefined][]) : []),
-    ...(costs ? ([["تكلفة المتر", (r) => r.materialCostPerMeter], ["تكلفة الخامة", (r) => r.materialCost], ["التزام المورد", (r) => r.supplierObligation]] as [string, (r: DtfRow) => string | null | undefined][]) : []),
+    ...(costs ? ([["تكلفة المتر", (r) => r.materialCostPerMeter], ["تكلفة الخامة", (r) => r.materialCost], ["التزام المورد", (r) => r.supplierObligation], ["اتدفع للمورد", (r) => r.supplierPaid], ["الباقي للمورد", (r) => r.supplierRemaining]] as [string, (r: DtfRow) => string | null | undefined][]) : []),
     ...(payments ? ([["المدفوع (الأوردر كله)", (r) => r.orderPaid], ["الباقي (الأوردر كله)", (r) => r.orderOutstanding]] as [string, (r: DtfRow) => string | null | undefined][]) : []),
   ];
   const esc = (v: string | number | null | undefined) => {

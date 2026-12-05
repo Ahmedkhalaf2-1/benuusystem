@@ -1,5 +1,11 @@
 # Order profitability & monthly closing
 
+> **Phase 3 update** ([financial-accounting.md](financial-accounting.md)): a
+> final, locking close («القفل النهائي», `/accounts/close`) now exists next to
+> the review/confirm below; refunds and customer credit are explicit events;
+> general expenses can be allocated to departments; the overdue rule is
+> "more than 10 days".
+
 Owner-only. Built on the existing records (see `financial-model.md` and
 `treasury.md`). It adds no ledger and stores no balances: every figure is
 derived when the page is read. The only new writes are:

@@ -116,14 +116,28 @@ export type RecordOrderCostPayload = z.input<typeof recordOrderCostSchema>;
 export const recordExpenseSchema = z
   .object({
     idempotencyKey: z.uuid(),
+    /** Legacy fixed list; optional when a configurable category (below) is chosen. */
     category: z.enum(EXPENSE_CATEGORIES as [string, ...string[]], { error: "اختار نوع المصروف" })
-      .transform((c) => c as (typeof EXPENSE_CATEGORIES)[number]),
+      .transform((c) => c as (typeof EXPENSE_CATEGORIES)[number])
+      .optional(),
+    /** Phase 3: configurable category, or a new one typed inline (authorized). */
+    categoryOptionId: z.uuid().optional().or(z.literal("").transform(() => undefined)),
+    newCategory: optionalText(80),
+    /** Phase 3: owning department (empty = general company expense). */
+    departmentId: z.uuid().optional().or(z.literal("").transform(() => undefined)),
+    /** Equipment / asset purchase — kept out of operating results until an accountant decides. */
+    isCapital: z.boolean().optional(),
+    attachmentId: z.uuid().optional().or(z.literal("").transform(() => undefined)),
     description: optionalText(300),
     amount: moneySchema({ required: "اكتب مبلغ المصروف" }),
     expenseDate: notInFuture("التاريخ"),
     /** Fixed cost of running the business (rent, salaries…) — reported apart from other operating expenses. */
     isFixed: z.boolean().optional(),
     ...payNowShape,
+  })
+  .superRefine((data, ctx) => {
+    if (!data.category && !data.categoryOptionId && !data.newCategory) ctx.addIssue({ code: "custom", path: ["category"], message: "اختار نوع المصروف" });
+    if (data.isFixed && data.isCapital) ctx.addIssue({ code: "custom", path: ["isCapital"], message: "المصروف يا ثابت يا أصل/معدات — مش الاتنين" });
   })
   .superRefine(checkPayNow)
   .transform((data) => ({ ...data, isFixed: data.isFixed === true, initialPayment: initialPayment(data) }));

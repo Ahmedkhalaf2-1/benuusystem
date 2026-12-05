@@ -1,3 +1,4 @@
+import { paidByOrderIds } from "@/server/repositories/order-repository";
 import { assertPermission } from "@/lib/auth/permissions";
 import type { DbClient } from "@/lib/db/prisma";
 import { daysBetween, dateToString, todayDateString } from "@/lib/dates";
@@ -13,7 +14,9 @@ import { orderScope } from "./order-access";
  *   - it is fully delivered (status COMPLETED, set only by the delivery records),
  *   - its full-delivery date = the latest valid delivery date (business date,
  *     Cairo calendar) — partial deliveries never start the countdown,
- *   - at least OVERDUE_DAYS calendar days have passed since that date,
+ *   - MORE than OVERDUE_DAYS calendar days have passed since that date
+ *     (Phase 3, original requirement: day 10 is not overdue, day 11 is —
+ *     previously day 10 already counted),
  *   - total − valid payments > 0 (a partial payment still leaves an alert for
  *     the rest; a fully paid order never shows).
  * Voided deliveries / payments are excluded, so corrections apply at once.
@@ -45,21 +48,22 @@ export async function listOverdueReceivables(db: DbClient, actor: Actor, now: Da
       title: true,
       totalPrice: true,
       customer: { select: { name: true } },
-      payments: { where: { voidedAt: null }, select: { amount: true } },
       deliveries: { where: { voidedAt: null }, orderBy: { deliveredAt: "desc" }, take: 1, select: { deliveredAt: true } },
     },
   });
+  // Net collected (payments − excess refunded / kept as credit).
+  const paid = await paidByOrderIds(db, orders.map((o) => o.id));
   const out: OverdueReceivable[] = [];
   for (const o of orders) {
     const last = o.deliveries[0];
     if (!last) continue;
     const total = toCents(o.totalPrice);
-    const collected = o.payments.reduce((s, p) => s + toCents(p.amount), 0n);
+    const collected = paid.get(o.id) ?? 0n;
     const remaining = total - collected;
     if (remaining <= 0n) continue;
     const fullDeliveryDate = dateToString(last.deliveredAt);
     const days = daysBetween(fullDeliveryDate, today);
-    if (days < OVERDUE_DAYS) continue;
+    if (days <= OVERDUE_DAYS) continue;
     out.push({
       orderId: o.id,
       number: o.number,

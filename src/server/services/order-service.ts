@@ -1,3 +1,7 @@
+import { z } from "zod";
+import { PAYMENT_METHODS } from "@/lib/orders/labels";
+import { insertCreditEntry } from "./customer-account-service";
+import { assertOrderPeriodOpen } from "./period-lock";
 import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import type { OrderPricing, OrderStatus, PaymentMethod, PrintOperation, QuantityUnit, WorkUnit } from "@/generated/prisma/enums";
@@ -733,6 +737,9 @@ async function applyGroupChanges(
 export async function updateOrder(db: PrismaClient, actor: Actor, payload: UpdateOrderPayload, accessPayload?: unknown) {
   assertPermission(actor, "orders:edit");
   if (accessPayload !== undefined && accessPayload !== null) assertPermission(actor, "orders:manage-access");
+  // Phase 3: an invoice reduced (or cancelled) below what was collected needs an explicit decision for the excess.
+  const resolution = parseExcessResolution((payload as { excessResolution?: unknown })?.excessResolution);
+  if (resolution) assertPermission(actor, "payments:refund");
   const input = parseUpdateOrder(payload);
   await requireOrderAccess(db, actor, input.orderId, "orders:edit");
   const access = accessPayload === undefined || accessPayload === null ? null : parseOrderAccess(accessPayload);
@@ -844,11 +851,13 @@ export async function updateOrder(db: PrismaClient, actor: Actor, payload: Updat
       if (!canEditInvoice) {
         throw new AppError("FORBIDDEN", "تعديل سعر الأوردر محتاج صلاحية «تعديل الفاتورة»");
       }
-      if (input.totalPrice < paid) {
+      if (input.totalPrice < paid && !resolution) {
         throw new AppError("VALIDATION_ERROR", undefined, {
-          fieldErrors: { totalPrice: [`السعر مينفعش يقل عن المدفوع (${formatMoney(paid)})`] },
+          fieldErrors: { totalPrice: [`السعر مينفعش يقل عن المدفوع (${formatMoney(paid)}) — إلا بقرار صريح للفرق: يرجع للعميل أو يتسجل رصيد دائن (صلاحية «يرجّع فلوس لعميل»)`] },
         });
       }
+      // The order's revenue changes: refused if it was recognised in a closed month.
+      await assertOrderPeriodOpen(tx, input.orderId);
     }
 
     // Production already recorded on this order?
@@ -871,8 +880,8 @@ export async function updateOrder(db: PrismaClient, actor: Actor, payload: Updat
       if (!hasPermission(actor, "orders:cancel")) {
         throw new AppError("FORBIDDEN", "إلغاء الأوردر أو إرجاعه للمدير بس");
       }
-      if (input.status === "CANCELLED" && paid > 0n) {
-        throw new AppError("CONFLICT", "الأوردر عليه مدفوعات. ألغِ الدفعات الأول قبل إلغاء الأوردر.");
+      if (input.status === "CANCELLED" && paid > 0n && !resolution) {
+        throw new AppError("CONFLICT", "الأوردر عليه مدفوعات. ألغِ الدفعات الأول (لو كانت غلط)، أو اختار يرجع المبلغ للعميل / يتسجل رصيد دائن.");
       }
     }
 
@@ -1067,10 +1076,54 @@ export async function updateOrder(db: PrismaClient, actor: Actor, payload: Updat
     await createItemWorkflows(tx, input.orderId);
     await applyOrderInventory(tx, actor, input.orderId, { groups: input.groups, groupIds, cancelled: input.status === "CANCELLED", submissionKey: `${input.orderId}:${before.updatedAt.toISOString()}`, orderNumber: before.number });
 
+    // Phase 3: the excess collected above the new invoice (or all of it, when cancelled) is
+    // resolved in the SAME transaction — refunded or kept as customer credit — never left implicit.
+    const newDue = input.status === "CANCELLED" ? 0n : input.totalPrice;
+    if (paid > newDue) {
+      if (!resolution) throw new AppError("VALIDATION_ERROR", `المدفوع (${formatMoney(paid)}) أكبر من الفاتورة الجديدة — لازم قرار للفرق`);
+      await insertCreditEntry(tx, actor, {
+        customerId: customerId,
+        action: resolution.kind === "REFUND" ? "REFUND" : "TO_CREDIT",
+        orderId: input.orderId,
+        amount: paid - newDue,
+        date: resolution.date,
+        method: resolution.method,
+        accountId: resolution.accountId,
+        reference: resolution.reference,
+        reason: resolution.reason,
+        idempotencyKey: randomUUID(),
+      });
+      await recordAudit(tx, {
+        userId: actor.id, action: AUDIT_ACTIONS.INVOICE_REDUCED, entityType: "Order", entityId: input.orderId,
+        metadata: { number: before.number, totalBefore: centsToDecimalString(oldPrice), totalAfter: centsToDecimalString(newDue), collected: centsToDecimalString(paid), excess: centsToDecimalString(paid - newDue), resolution: resolution.kind, accountId: resolution.accountId ?? null, reason: resolution.reason },
+      });
+    }
+
     // Quantities may have changed: completion follows the real delivery records.
     await refreshOrderStatus(tx, actor, input.orderId);
     return { orderId: input.orderId, changed: Object.keys(changes).length > 0 || priceChanged || statusChanged || accessChanged };
   });
+}
+
+/** «الفرق المدفوع زيادة»: how the excess of a reduced / cancelled invoice is settled. */
+function parseExcessResolution(raw: unknown) {
+  if (raw === undefined || raw === null || raw === "") return null;
+  const r = z
+    .object({
+      kind: z.enum(["REFUND", "CREDIT"], { error: "اختار: يرجع للعميل ولا رصيد دائن" }),
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default(todayDateString()),
+      method: z.enum(PAYMENT_METHODS as [string, ...string[]]).optional().transform((m) => m as PaymentMethod | undefined),
+      accountId: z.uuid().optional().or(z.literal("").transform(() => undefined)),
+      reference: z.string().trim().max(80).optional().transform((v) => v || undefined),
+      reason: z.string().trim().min(3, "اكتب سبب تخفيض الفاتورة").max(500),
+    })
+    .safeParse(raw);
+  if (!r.success) {
+    const fe: Record<string, string[]> = {};
+    for (const i of r.error.issues) (fe[`excessResolution.${i.path.join(".")}`] ??= []).push(i.message);
+    throw new AppError("VALIDATION_ERROR", "راجع قرار الفرق", { fieldErrors: fe });
+  }
+  return r.data;
 }
 
 // ───────────────────────────── Read ─────────────────────────────

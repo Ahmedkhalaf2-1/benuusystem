@@ -13,6 +13,8 @@ import { lockWorker } from "@/server/repositories/worker-repository";
 import type { Actor } from "./actor";
 import { accountForNewPayment } from "./treasury-service";
 import { AUDIT_ACTIONS, recordAudit } from "./audit-service";
+import { assertPeriodOpen } from "./period-lock";
+import { NON_CASH_METHODS } from "@/lib/orders/labels";
 
 /**
  * Money paid OUT, always against one order cost or one general expense.
@@ -20,8 +22,13 @@ import { AUDIT_ACTIONS, recordAudit } from "./audit-service";
  */
 
 type InsertPayment = {
-  kind: PayableKind;
+  /** "purchase" = an inventory purchase (procurement) whose received goods are owed. */
+  kind: PayableKind | "purchase";
   targetId: string;
+  /** Phase 3: the supplier payment it belongs to, proof and transaction reference. */
+  supplierPaymentId?: string;
+  reference?: string;
+  attachmentId?: string;
   amount: Cents;
   paidAt: string;
   method: PaymentMethod;
@@ -33,11 +40,16 @@ type InsertPayment = {
 
 /** Inserts the payment + audit entry. Caller must hold the target's row lock. */
 export async function insertOutgoingPayment(tx: DbTransaction, actor: Actor, input: InsertPayment) {
-  const accountId = await accountForNewPayment(tx, input.accountId, input.paidAt);
+  await assertPeriodOpen(tx, input.paidAt, "الدفعة");
+  // A settlement from a supplier credit moves no cash: it never takes a treasury account.
+  const accountId = NON_CASH_METHODS.includes(input.method) ? null : await accountForNewPayment(tx, input.accountId, input.paidAt);
   const payment = await tx.outgoingPayment.create({
     data: {
       accountId,
-      ...(input.kind === "cost" ? { orderCostId: input.targetId } : { expenseId: input.targetId }),
+      ...(input.kind === "cost" ? { orderCostId: input.targetId } : input.kind === "purchase" ? { procurementId: input.targetId } : { expenseId: input.targetId }),
+      supplierPaymentId: input.supplierPaymentId ?? null,
+      reference: input.reference ?? null,
+      attachmentId: input.attachmentId ?? null,
       amount: centsToDecimalString(input.amount),
       paidAt: dateFromString(input.paidAt),
       method: input.method,
@@ -53,7 +65,8 @@ export async function insertOutgoingPayment(tx: DbTransaction, actor: Actor, inp
     entityType: "OutgoingPayment",
     entityId: payment.id,
     metadata: {
-      [input.kind === "cost" ? "orderCostId" : "expenseId"]: input.targetId,
+      [input.kind === "cost" ? "orderCostId" : input.kind === "purchase" ? "procurementId" : "expenseId"]: input.targetId,
+      supplierPaymentId: input.supplierPaymentId ?? null,
       amount: centsToDecimalString(input.amount),
       method: input.method,
       paidAt: input.paidAt,
@@ -103,6 +116,9 @@ export async function payPayable(
       if (target.voided) throw new AppError("CONFLICT", "ده ملغي ومينفعش يتدفع عليه");
       // A draft cost isn't owed yet: it becomes a payable when the order's costs are closed.
       if (target.draft) throw new AppError("CONFLICT", "التكلفة دي لسه مسودة — اقفل تكاليف الأوردر الأول عشان تبقى مستحقة للمورد");
+      if (kind === "cost" && (await tx.orderCost.findUnique({ where: { id: input.targetId }, select: { sourceType: true } }))?.sourceType) {
+        throw new AppError("CONFLICT", "دي تكلفة خامة من المخزن — المستحق للمورد هو فاتورة الشراء نفسها، ادفعها من حساب المورد");
+      }
 
       const paid = await sumPaidFor(tx, kind, input.targetId);
       const remaining = target.amount - paid;
@@ -151,9 +167,12 @@ export async function voidOutgoingPayment(
   return db.$transaction(async (tx) => {
     const payment = await tx.outgoingPayment.findUnique({
       where: { id },
-      select: { orderCostId: true, expenseId: true, workerId: true, amount: true },
+      select: { orderCostId: true, expenseId: true, workerId: true, amount: true, paidAt: true, supplierPaymentId: true, method: true },
     });
     if (!payment) throw new AppError("NOT_FOUND", "الدفعة مش موجودة");
+    if (payment.supplierPaymentId) throw new AppError("CONFLICT", "الدفعة دي جزء من دفعة مورد — ألغِ دفعة المورد كلها من حساب المورد");
+    if (payment.method === "SUPPLIER_CREDIT") throw new AppError("CONFLICT", "دي تسوية من رصيد المورد — ألغها من حساب المورد");
+    await assertPeriodOpen(tx, payment.paidAt, "إلغاء الدفعة");
     if (payment.orderCostId) await lockPayable(tx, "cost", payment.orderCostId);
     if (payment.expenseId) await lockPayable(tx, "expense", payment.expenseId);
     if (payment.workerId) await lockWorker(tx, payment.workerId);

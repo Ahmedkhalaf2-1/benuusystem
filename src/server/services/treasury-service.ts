@@ -1,3 +1,5 @@
+import { assertPeriodOpen } from "./period-lock";
+import { NON_CASH_METHODS } from "@/lib/orders/labels";
 import { z } from "zod";
 import type { PrismaClient } from "@/generated/prisma/client";
 import type { FinancialAccountType, MoneyDirection, OpeningBasis, TreasuryMovementKind } from "@/generated/prisma/enums";
@@ -34,6 +36,11 @@ export const ACCOUNT_TYPES = ["CASH", "BANK", "WALLET"] as const satisfies reado
 
 function guard(actor: Actor) {
   assertPermission(actor, "treasury:manage");
+}
+
+/** Reading balances / the ledger: the read-only treasury permission is enough (owner has both). */
+function guardRead(actor: Actor) {
+  if (!hasPermission(actor, "treasury:manage")) assertPermission(actor, "treasury:view");
 }
 
 function bad(field: string, message: string): never {
@@ -213,10 +220,16 @@ export type MovementPayload = {
  * other in the same transaction, and is never revenue or expense.
  */
 export async function recordMovement(db: PrismaClient, actor: Actor, payload: MovementPayload): Promise<{ id: string; created: boolean }> {
-  guard(actor);
   const kinds = ["CAPITAL_IN", "DRAWING", "TRANSFER", "ADJUSTMENT"] as const;
-  if (!(kinds as readonly unknown[]).includes(payload.kind)) bad("kind", "اختار نوع الحركة");
+  if (!(kinds as readonly unknown[]).includes(payload.kind)) {
+    guard(actor);
+    bad("kind", "اختار نوع الحركة");
+  }
   const kind = payload.kind as TreasuryMovementKind;
+  // A transfer between the business's own accounts has its own permission; the rest stay with the treasury manager.
+  if (kind === "TRANSFER") {
+    if (!hasPermission(actor, "treasury:manage")) assertPermission(actor, "treasury:transfer");
+  } else guard(actor);
   const key = z.uuid().safeParse(payload.idempotencyKey);
   if (!key.success) throw new AppError("VALIDATION_ERROR", "صيغة البيانات المرسلة غير صحيحة");
   const accountId = z.uuid().safeParse(payload.accountId);
@@ -241,6 +254,7 @@ export async function recordMovement(db: PrismaClient, actor: Actor, payload: Mo
       for (const a of accounts) {
         if (date < dateToString(a.opening_date)) bad("date", `التاريخ قبل الرصيد الافتتاحي (${dateToString(a.opening_date)})`);
       }
+      await assertPeriodOpen(tx, date, "حركة الخزنة");
       const row = await tx.treasuryMovement.create({
         data: {
           kind,
@@ -281,9 +295,10 @@ export async function voidMovement(db: PrismaClient, actor: Actor, payload: { id
   const reason = text(payload.reason, 300);
   if (!reason || reason.length < 3) bad("reason", "اكتب سبب الإلغاء");
   return db.$transaction(async (tx) => {
-    const rows = await tx.$queryRaw<{ voided_at: Date | null }[]>`SELECT voided_at FROM treasury_movements WHERE id = ${id.data}::uuid FOR UPDATE`;
+    const rows = await tx.$queryRaw<{ voided_at: Date | null; movement_date: Date }[]>`SELECT voided_at, movement_date FROM treasury_movements WHERE id = ${id.data}::uuid FOR UPDATE`;
     if (!rows[0]) throw new AppError("NOT_FOUND");
     if (rows[0].voided_at) return { voided: false };
+    await assertPeriodOpen(tx, rows[0].movement_date, "إلغاء الحركة");
     await tx.treasuryMovement.update({ where: { id: id.data }, data: { voidedAt: new Date(), voidedById: actor.id, voidReason: reason } });
     await recordAudit(tx, { userId: actor.id, action: AUDIT_ACTIONS.TREASURY_MOVEMENT_VOIDED, entityType: "TreasuryMovement", entityId: id.data, metadata: { reason } });
     return { voided: true };
@@ -336,7 +351,7 @@ export type LedgerEntry = {
   accountId: string;
   /** Transfers only: the other account. */
   otherAccountId: string | null;
-  kind: "CUSTOMER_PAYMENT" | "SUPPLIER_OR_COST" | "EXPENSE" | "WAGE" | TreasuryMovementKind;
+  kind: "CUSTOMER_PAYMENT" | "CUSTOMER_ADVANCE" | "CUSTOMER_REFUND" | "SUPPLIER_OR_COST" | "SUPPLIER_REFUND" | "EXPENSE" | "WAGE" | TreasuryMovementKind;
   /** Money in / out of THIS account (piasters). */
   moneyIn: Cents;
   moneyOut: Cents;
@@ -374,13 +389,14 @@ export async function loadAccounts(db: DbClient): Promise<AccountRow[]> {
 export async function loadEntries(db: DbClient, accounts: AccountRow[], to: string): Promise<LedgerEntry[]> {
   const toDate = dateFromString(to);
   const opening = new Map(accounts.map((a) => [a.id, a.openingDate]));
-  const [incoming, outgoing, movements] = await Promise.all([
+  const [incoming, outgoing, movements, customerCredits, supplierCredits] = await Promise.all([
     db.orderPayment.findMany({
-      where: { accountId: { not: null }, voidedAt: null, paidAt: { lte: toDate } },
+      // Credit settlements never move cash (they have no account anyway).
+      where: { accountId: { not: null }, voidedAt: null, paidAt: { lte: toDate }, method: { notIn: [...NON_CASH_METHODS] } },
       select: { id: true, accountId: true, amount: true, paidAt: true, createdAt: true, notes: true, method: true, recordedBy: { select: { name: true } }, order: { select: { id: true, number: true, customer: { select: { name: true } } } } },
     }),
     db.outgoingPayment.findMany({
-      where: { accountId: { not: null }, voidedAt: null, paidAt: { lte: toDate } },
+      where: { accountId: { not: null }, voidedAt: null, paidAt: { lte: toDate }, method: { notIn: [...NON_CASH_METHODS] } },
       select: {
         id: true,
         accountId: true,
@@ -393,9 +409,20 @@ export async function loadEntries(db: DbClient, accounts: AccountRow[], to: stri
         orderCost: { select: { description: true, orderId: true, order: { select: { number: true } } } },
         expense: { select: { id: true, description: true } },
         worker: { select: { id: true, name: true } },
+        procurement: { select: { product: { select: { name: true } }, supplier: { select: { id: true, name: true } } } },
       },
     }),
     db.treasuryMovement.findMany({ where: { voidedAt: null, movementDate: { lte: toDate } }, include: { recordedBy: { select: { name: true } } } }),
+    // Phase 3: cash that is not an invoice payment — customer advances (in) and refunds (out).
+    db.customerCreditEntry.findMany({
+      where: { accountId: { not: null }, voidedAt: null, entryDate: { lte: toDate }, kind: { in: ["ADVANCE", "REFUND"] } },
+      select: { id: true, kind: true, accountId: true, amount: true, entryDate: true, createdAt: true, reason: true, recordedBy: { select: { name: true } }, customer: { select: { id: true, name: true } } },
+    }),
+    // Supplier refunds (cash back from a supplier credit).
+    db.supplierCreditEntry.findMany({
+      where: { accountId: { not: null }, voidedAt: null, entryDate: { lte: toDate }, kind: "REFUND" },
+      select: { id: true, accountId: true, amount: true, entryDate: true, createdAt: true, reason: true, recordedBy: { select: { name: true } }, supplier: { select: { id: true, name: true } } },
+    }),
   ]);
   const out: LedgerEntry[] = [];
   const counts = (accountId: string, date: string) => opening.has(accountId) && date >= opening.get(accountId)!;
@@ -426,9 +453,33 @@ export async function loadEntries(db: DbClient, accounts: AccountRow[], to: stri
       ? `${p.workerPaymentType === "ADVANCE" ? "سلفة" : "يومية/حساب"} ${p.worker.name}`
       : p.expense
         ? `مصروف: ${p.expense.description}`
-        : `تكلفة أوردر #${String(p.orderCost?.order.number ?? 0).padStart(4, "0")}: ${p.orderCost?.description ?? ""}`;
-    const href = p.worker ? `/workers/${p.worker.id}` : p.expense ? `/expenses/${p.expense.id}` : p.orderCost ? `/orders/${p.orderCost.orderId}` : null;
+        : p.procurement
+          ? `مشتريات مخزن: ${p.procurement.product.name}${p.procurement.supplier ? ` — ${p.procurement.supplier.name}` : ""}`
+          : `تكلفة أوردر #${String(p.orderCost?.order.number ?? 0).padStart(4, "0")}: ${p.orderCost?.description ?? ""}`;
+    const href = p.worker ? `/workers/${p.worker.id}` : p.expense ? `/expenses/${p.expense.id}` : p.orderCost ? `/orders/${p.orderCost.orderId}` : p.procurement?.supplier ? `/suppliers/${p.procurement.supplier.id}` : null;
     out.push({ key: `out:${p.id}`, date, createdAt: p.createdAt, accountId: p.accountId!, otherAccountId: null, kind, moneyIn: 0n, moneyOut: toCents(p.amount), reference, href, recordedBy: p.recordedBy.name, notes: p.notes, movementId: null });
+  }
+  for (const c of customerCredits) {
+    const date = dateToString(c.entryDate);
+    if (!counts(c.accountId!, date)) continue;
+    const amount = toCents(c.amount);
+    const isIn = c.kind === "ADVANCE";
+    out.push({
+      key: `cc:${c.id}`, date, createdAt: c.createdAt, accountId: c.accountId!, otherAccountId: null,
+      kind: isIn ? "CUSTOMER_ADVANCE" : "CUSTOMER_REFUND",
+      moneyIn: isIn ? amount : 0n, moneyOut: isIn ? 0n : amount,
+      reference: isIn ? `دفعة مقدمة (رصيد دائن) من ${c.customer.name}` : `فلوس رجعت للعميل ${c.customer.name}`,
+      href: `/customers/${c.customer.id}`, recordedBy: c.recordedBy.name, notes: c.reason, movementId: null,
+    });
+  }
+  for (const c of supplierCredits) {
+    const date = dateToString(c.entryDate);
+    if (!counts(c.accountId!, date)) continue;
+    out.push({
+      key: `sc:${c.id}`, date, createdAt: c.createdAt, accountId: c.accountId!, otherAccountId: null, kind: "SUPPLIER_REFUND",
+      moneyIn: toCents(c.amount), moneyOut: 0n, reference: `فلوس رجعت من المورد ${c.supplier.name}`,
+      href: `/suppliers/${c.supplier.id}`, recordedBy: c.recordedBy.name, notes: c.reason, movementId: null,
+    });
   }
   const LABEL: Record<TreasuryMovementKind, string> = { CAPITAL_IN: "إيداع من صاحب الشغل", DRAWING: "مسحوبات صاحب الشغل", TRANSFER: "تحويل بين الحسابات", ADJUSTMENT: "تصحيح بعد الجرد" };
   for (const m of movements) {
@@ -465,9 +516,9 @@ export type TreasuryIssue = { kind: "NO_ACCOUNTS" } | { kind: "UNATTRIBUTED"; co
 async function unattributedSince(db: DbClient, since: string) {
   const d = dateFromString(since);
   const [inc, out] = await Promise.all([
-    db.orderPayment.findMany({ where: { accountId: null, voidedAt: null, paidAt: { gte: d } }, orderBy: { paidAt: "asc" }, select: { id: true, amount: true, paidAt: true, method: true, order: { select: { id: true, number: true, customer: { select: { name: true } } } } } }),
+    db.orderPayment.findMany({ where: { accountId: null, voidedAt: null, paidAt: { gte: d }, method: { notIn: [...NON_CASH_METHODS] } }, orderBy: { paidAt: "asc" }, select: { id: true, amount: true, paidAt: true, method: true, order: { select: { id: true, number: true, customer: { select: { name: true } } } } } }),
     db.outgoingPayment.findMany({
-      where: { accountId: null, voidedAt: null, paidAt: { gte: d } },
+      where: { accountId: null, voidedAt: null, paidAt: { gte: d }, method: { notIn: [...NON_CASH_METHODS] } },
       orderBy: { paidAt: "asc" },
       select: { id: true, amount: true, paidAt: true, method: true, worker: { select: { name: true } }, expense: { select: { description: true } }, orderCost: { select: { description: true } } },
     }),
@@ -502,8 +553,11 @@ export type TreasuryOverview = {
     receipts: string;
     /** All valid outgoing payments in the period. */
     payments: string;
-    /** receipts − payments: NOT a balance. */
+    /** receipts + supplier refunds − payments − customer refunds: NOT a balance. */
     net: string;
+    /** Money returned to customers / received back from suppliers in the period. */
+    customerRefunds: string;
+    supplierRefunds: string;
     /** Owner capital in / drawings in the period (not revenue / expenses). */
     capitalIn: string;
     drawings: string;
@@ -514,7 +568,7 @@ export type TreasuryOverview = {
 };
 
 export async function getTreasuryOverview(db: DbClient, actor: Actor, range: { from: string; to: string }): Promise<TreasuryOverview> {
-  guard(actor);
+  guardRead(actor);
   const today = todayDateString();
   const accounts = await loadAccounts(db);
   const entries = await loadEntries(db, accounts, today);
@@ -532,15 +586,21 @@ export async function getTreasuryOverview(db: DbClient, actor: Actor, range: { f
   for (const { a, b } of balances) byType[a.type] = (byType[a.type] ?? 0n) + b;
 
   const between = { gte: dateFromString(range.from), lte: dateFromString(range.to) };
-  const [rin, rout, caps, receivable] = await Promise.all([
-    db.orderPayment.aggregate({ where: { voidedAt: null, paidAt: between }, _sum: { amount: true } }),
-    db.outgoingPayment.aggregate({ where: { voidedAt: null, paidAt: between }, _sum: { amount: true } }),
+  const [rin, rout, caps, receivable, ccIn, ccOut, scIn] = await Promise.all([
+    db.orderPayment.aggregate({ where: { voidedAt: null, paidAt: between, method: { notIn: [...NON_CASH_METHODS] } }, _sum: { amount: true } }),
+    db.outgoingPayment.aggregate({ where: { voidedAt: null, paidAt: between, method: { notIn: [...NON_CASH_METHODS] } }, _sum: { amount: true } }),
     db.treasuryMovement.groupBy({ by: ["kind"], where: { voidedAt: null, movementDate: between, kind: { in: ["CAPITAL_IN", "DRAWING"] } }, _sum: { amount: true } }),
     db.$queryRaw<{ total: string | null }[]>`
       SELECT SUM(GREATEST(o.total_price - COALESCE((SELECT SUM(p.amount) FROM order_payments p WHERE p.order_id = o.id AND p.voided_at IS NULL), 0), 0))::text AS total
       FROM orders o WHERE o.archived_at IS NULL AND o.status <> 'CANCELLED'`,
+    db.customerCreditEntry.aggregate({ where: { voidedAt: null, entryDate: between, kind: "ADVANCE" }, _sum: { amount: true } }),
+    db.customerCreditEntry.aggregate({ where: { voidedAt: null, entryDate: between, kind: "REFUND" }, _sum: { amount: true } }),
+    db.supplierCreditEntry.aggregate({ where: { voidedAt: null, entryDate: between, kind: "REFUND" }, _sum: { amount: true } }),
   ]);
-  const receipts = toCents(rin._sum.amount);
+  // Cash only: customer payments + advances in; supplier/expense/wage payments + customer refunds out.
+  const customerRefunds = toCents(ccOut._sum.amount);
+  const supplierRefunds = toCents(scIn._sum.amount);
+  const receipts = toCents(rin._sum.amount) + toCents(ccIn._sum.amount);
   const payments = toCents(rout._sum.amount);
   const capSum = (k: TreasuryMovementKind) => toCents(caps.find((c) => c.kind === k)?._sum.amount);
 
@@ -555,7 +615,9 @@ export async function getTreasuryOverview(db: DbClient, actor: Actor, range: { f
       ...range,
       receipts: centsToDecimalString(receipts),
       payments: centsToDecimalString(payments),
-      net: centsToDecimalString(receipts - payments),
+      net: centsToDecimalString(receipts + supplierRefunds - payments - customerRefunds),
+      customerRefunds: centsToDecimalString(customerRefunds),
+      supplierRefunds: centsToDecimalString(supplierRefunds),
       capitalIn: centsToDecimalString(capSum("CAPITAL_IN")),
       drawings: centsToDecimalString(capSum("DRAWING")),
     },
@@ -582,7 +644,7 @@ export type Ledger = {
  * between the business's own accounts).
  */
 export async function getLedger(db: DbClient, actor: Actor, filter: { accountId?: string | null; from: string; to: string }): Promise<Ledger> {
-  guard(actor);
+  guardRead(actor);
   const accounts = await loadAccounts(db);
   const scope = filter.accountId ? accounts.filter((a) => a.id === filter.accountId) : accounts;
   if (filter.accountId && scope.length === 0) throw new AppError("NOT_FOUND");

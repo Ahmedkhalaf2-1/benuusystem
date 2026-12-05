@@ -41,7 +41,7 @@ export async function resetDatabase(db: PrismaClient): Promise<void> {
     await db.$transaction(async (tx) => {
       await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '30s'`);
       await tx.$executeRawUnsafe(
-    'TRUNCATE TABLE "placement_handovers", "item_workflow_events", "item_workflow_stages", "item_shortages", "item_handovers", "item_dependencies", "stock_movements", "procurements", "material_requirements", "stock_balances", "order_revisions", "order_design_links", "design_assets", "order_item_placements", "deliveries", "production_ready", "production_stage_progress", ' +
+    'TRUNCATE TABLE "customer_credit_entries", "customer_receipts", "supplier_credit_entries", "supplier_payments", "order_cost_allocations", "expense_allocations", "budget_lines", "finance_settings", "expense_categories", "financial_attachments", "placement_handovers", "item_workflow_events", "item_workflow_stages", "item_shortages", "item_handovers", "item_dependencies", "stock_movements", "procurements", "material_requirements", "stock_balances", "order_revisions", "order_design_links", "design_assets", "order_item_placements", "deliveries", "production_ready", "production_stage_progress", ' +
       '"worker_work_logs", "worker_workdays", "workers", ' +
       '"outgoing_payments", "order_costs", "general_expenses", "suppliers", ' +
       '"order_group_sizes", "order_group_operations", "order_groups", "order_payments", "orders", "customers", ' +
@@ -97,6 +97,14 @@ export async function resetDatabase(db: PrismaClient): Promise<void> {
     `INSERT INTO "product_presets" ("id", "name", "sort_order", "updated_at") VALUES
       (gen_random_uuid(), 'تيشيرت', 1, now()), (gen_random_uuid(), 'هودي', 2, now()), (gen_random_uuid(), 'سويت شيرت', 3, now()),
       (gen_random_uuid(), 'بولو', 4, now()), (gen_random_uuid(), 'كاب', 5, now()), (gen_random_uuid(), 'شنطة', 6, now())`,
+  );
+  // The expense categories the Phase 3 (financial) migration seeds.
+  await db.$executeRawUnsafe(
+    `INSERT INTO "expense_categories" ("id", "name", "legacy_code", "kind") VALUES
+      (gen_random_uuid(), 'إيجار', 'RENT', 'FIXED'), (gen_random_uuid(), 'كهرباء', 'ELECTRICITY', 'FIXED'), (gen_random_uuid(), 'مياه', 'WATER', 'FIXED'),
+      (gen_random_uuid(), 'إنترنت', 'INTERNET', 'FIXED'), (gen_random_uuid(), 'صيانة', 'MAINTENANCE', 'OPERATING'), (gen_random_uuid(), 'نقل عام', 'TRANSPORT', 'OPERATING'),
+      (gen_random_uuid(), 'نظافة', 'CLEANING', 'OPERATING'), (gen_random_uuid(), 'مستلزمات', 'SUPPLIES', 'OPERATING'), (gen_random_uuid(), 'مصاريف إدارية', 'ADMINISTRATIVE', 'OPERATING'),
+      (gen_random_uuid(), 'مرتبات موظفين', 'SALARIES', 'FIXED'), (gen_random_uuid(), 'أخرى', 'OTHER', 'OPERATING'), (gen_random_uuid(), 'معدات وأصول', 'OTHER', 'CAPITAL')`,
   );
   await db.$executeRawUnsafe(
     `INSERT INTO "counters" ("key", "value") VALUES ('order_number', 0)

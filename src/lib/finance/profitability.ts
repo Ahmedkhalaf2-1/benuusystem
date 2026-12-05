@@ -1,3 +1,4 @@
+import { percent2 } from "./exact-split";
 import type { CostCategory } from "@/generated/prisma/enums";
 import type { Cents } from "@/lib/money";
 
@@ -48,6 +49,8 @@ export type Profitability = {
   grossProfit: Cents;
   /** "12.5" (one decimal, half-up), or null when revenue ≤ 0. */
   margin: string | null;
+  /** Phase 3: two decimals ("15.16"), same rule. */
+  marginPrecise: string | null;
   /** Gross profit if every draft is booked as entered. */
   expectedProfit: Cents;
   collected: Cents;
@@ -104,6 +107,7 @@ export function computeProfitability(input: {
     draftCosts,
     grossProfit,
     margin: marginPercent(grossProfit, revenue),
+    marginPrecise: percent2(grossProfit, revenue),
     expectedProfit: grossProfit - draftCosts,
     collected: input.collected,
     outstanding: due > input.collected ? due - input.collected : 0n,

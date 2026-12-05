@@ -45,11 +45,22 @@ const PAYMENT_SELECT = { id: true, amount: true, paidAt: true, method: true, isA
 
 type PaymentRow = { id: string; amount: { toString(): string }; paidAt: Date; method: PaymentMethod; isAdvance: boolean; createdAt: Date; voidedAt: Date | null };
 
-function validPayments(rows: PaymentRow[]) {
-  return rows
-    .filter((p) => p.voidedAt === null)
-    .map((p) => ({ id: p.id, amount: toCents(p.amount), paidAt: dateToString(p.paidAt), method: p.method, isAdvance: p.isAdvance, createdAt: p.createdAt }));
+function validPayments(rows: PaymentRow[], resolutions: ResolutionRow[] = []) {
+  return [
+    ...rows
+      .filter((p) => p.voidedAt === null)
+      .map((p) => ({ id: p.id, amount: toCents(p.amount), paidAt: dateToString(p.paidAt), method: p.method, isAdvance: p.isAdvance, createdAt: p.createdAt })),
+    // Phase 3: money given back to the customer, or an excess kept as customer credit,
+    // shown as NEGATIVE lines so every document's balance equals the account.
+    ...resolutions
+      .filter((r) => r.voidedAt === null)
+      .map((r) => ({ id: r.id, amount: -toCents(r.amount), paidAt: dateToString(r.entryDate), method: (r.kind === "REFUND" ? (r.method ?? "CASH") : "CUSTOMER_CREDIT") as PaymentMethod, isAdvance: false, createdAt: r.createdAt })),
+  ].sort((a, b) => (a.paidAt === b.paidAt ? a.createdAt.getTime() - b.createdAt.getTime() : a.paidAt < b.paidAt ? -1 : 1));
 }
+
+type ResolutionRow = { id: string; amount: { toString(): string }; entryDate: Date; kind: string; method: PaymentMethod | null; createdAt: Date; voidedAt: Date | null };
+const RESOLUTION_SELECT = { id: true, amount: true, entryDate: true, kind: true, method: true, createdAt: true, voidedAt: true } as const;
+const RESOLUTIONS = { where: { kind: { in: ["FROM_ORDER", "REFUND"] as string[] } }, select: RESOLUTION_SELECT };
 
 export type InvoiceData = {
   generatedAt: Date;
@@ -142,10 +153,11 @@ export async function getOrderInvoiceData(db: DbClient, actor: Actor, orderId: s
         },
       },
       payments: { orderBy: [{ paidAt: "asc" }, { createdAt: "asc" }], select: PAYMENT_SELECT },
+      creditEntries: RESOLUTIONS,
     },
   });
   if (!o) return null;
-  const payments = validPayments(o.payments);
+  const payments = validPayments(o.payments, o.creditEntries);
   const order = {
     id: o.id,
     number: o.number,
@@ -235,7 +247,7 @@ async function loadCustomerOrders(db: DbClient, actor: Actor, customerId: string
       orders: {
         where: { AND: [{ archivedAt: null }, orderScope(actor)] },
         orderBy: [{ receivedDate: "asc" }, { number: "asc" }],
-        select: { id: true, number: true, title: true, productType: true, status: true, totalPrice: true, receivedDate: true, payments: { select: PAYMENT_SELECT } },
+        select: { id: true, number: true, title: true, productType: true, status: true, totalPrice: true, receivedDate: true, payments: { select: PAYMENT_SELECT }, creditEntries: RESOLUTIONS },
       },
     },
   });
@@ -250,7 +262,7 @@ async function loadCustomerOrders(db: DbClient, actor: Actor, customerId: string
       status: o.status,
       totalPrice: toCents(o.totalPrice),
       receivedDate: dateToString(o.receivedDate),
-      payments: validPayments(o.payments),
+      payments: validPayments(o.payments, o.creditEntries),
     })),
   };
 }

@@ -114,6 +114,15 @@ if [ -n "$UPLOADS" ]; then
   done < <(q "$SCRATCH" "SELECT DISTINCT storage_key FROM design_assets")
   [ "$MISSING" = 0 ] || { echo "$MISSING design file(s) referenced by the database are not in the uploads archive" >&2; exit 1; }
   log "design files ok ($(q "$SCRATCH" "SELECT count(DISTINCT storage_key) FROM design_assets") referenced, all present)"
+  # Financial attachments (payment proofs, supplier documents, expense receipts) — same storage.
+  if [ "$(q "$SCRATCH" "SELECT to_regclass('public.financial_attachments') IS NOT NULL")" = "t" ]; then
+    while IFS= read -r key; do
+      [ -z "$key" ] && continue
+      [ -f "$WORK/uploads/$key" ] || { echo "missing financial attachment: $key" >&2; MISSING=$((MISSING + 1)); }
+    done < <(q "$SCRATCH" "SELECT DISTINCT storage_key FROM financial_attachments")
+    [ "$MISSING" = 0 ] || { echo "$MISSING financial attachment(s) referenced by the database are not in the uploads archive" >&2; exit 1; }
+    log "financial attachments ok ($(q "$SCRATCH" "SELECT count(DISTINCT storage_key) FROM financial_attachments") referenced, all present)"
+  fi
 else
   log "note: no uploads archive given — design files not checked"
 fi

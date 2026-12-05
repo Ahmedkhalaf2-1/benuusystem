@@ -84,6 +84,11 @@ work) but receive 403 / «للمدير بس» for every report.
 
 ## Known limitations (policy decisions for the owner)
 
+> **Phase 3 update** ([financial-accounting.md](financial-accounting.md)): refunds,
+> customer/supplier credit, opening balances (treasury), overhead allocation to
+> departments and inventory-derived order costs now exist. "Paid" on an order
+> is net of excess refunded or kept as credit. The list below is historical.
+
 1. **Refunds / returned money** are not modelled. A void means "entered in
    error". A real refund needs a new, explicit event before it can be reported.
 2. **Opening cash and bank balances** are not recorded, so no "current balance".

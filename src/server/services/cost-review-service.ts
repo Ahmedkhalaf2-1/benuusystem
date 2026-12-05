@@ -1,3 +1,6 @@
+import { assertLinkableAttachment } from "./financial-attachment-service";
+import { assertOrderPeriodOpen, assertPeriodOpen } from "./period-lock";
+import { assertClosable } from "./cost-closing-service";
 import { z } from "zod";
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import type { CostCategory, CostReviewStatus, OrderStatus } from "@/generated/prisma/enums";
@@ -48,11 +51,6 @@ function decimalToMilli(value: { toString(): string } | null): bigint | null {
 
 function bad(field: string, message: string): never {
   throw new AppError("VALIDATION_ERROR", undefined, { fieldErrors: { [field]: [message] } });
-}
-
-function requireOwner(actor: Actor) {
-  assertPermission(actor, "costs:record");
-  if (!isOwner(actor)) throw new AppError("FORBIDDEN", "قفل وتعديل التكاليف للمدير بس");
 }
 
 // ───────────────────────────── Alerts ─────────────────────────────
@@ -141,6 +139,14 @@ export type CostEntryView = {
   description: string | null;
   notes: string | null;
   revisions: { at: Date; reason: string; byName: string; before: unknown; after: unknown }[];
+  /** Phase 3: "inventory" = posted automatically from a stock movement (not editable here). */
+  source: "inventory" | null;
+  /** Shared order cost (no item, no department, not from inventory) and how it is split (null = not yet). */
+  shared: boolean;
+  allocationMethod: string | null;
+  /** Manual material cost confirmed as separate from inventory material. */
+  duplicateConfirmed: boolean;
+  attachmentId: string | null;
 };
 
 export type CostWorkspace = {
@@ -202,6 +208,12 @@ export async function getCostWorkspace(db: DbClient, actor: Actor, orderId: stri
           costDate: true,
           description: true,
           notes: true,
+          sourceType: true,
+          sourceId: true,
+          departmentId: true,
+          allocationMethod: true,
+          duplicateConfirmedAt: true,
+          attachmentId: true,
           supplier: { select: { id: true, name: true } },
           payments: { where: { voidedAt: null }, select: { amount: true } },
           revisions: { orderBy: { version: "asc" }, select: { createdAt: true, reason: true, before: true, after: true, changedBy: { select: { name: true } } } },
@@ -243,6 +255,11 @@ export async function getCostWorkspace(db: DbClient, actor: Actor, orderId: stri
       description: c.description,
       notes: c.notes,
       revisions: c.revisions.map((r) => ({ at: r.createdAt, reason: r.reason, byName: r.changedBy.name, before: r.before, after: r.after })),
+      source: c.sourceType ? "inventory" : null,
+      shared: !c.sourceType && !c.orderGroupId && !c.departmentId,
+      allocationMethod: c.allocationMethod,
+      duplicateConfirmed: c.duplicateConfirmedAt !== null,
+      attachmentId: c.attachmentId,
     };
   });
   return {
@@ -271,13 +288,14 @@ async function inventoryCostsOf(db: DbClient, orderId: string, groups: { id: str
     orderBy: { createdAt: "asc" },
     include: { product: { select: { name: true } } },
   });
-  let total = 0n;
+  // Phase 3: the total is what is actually POSTED to the order's costs (one row per movement);
+  // movements without a posted cost are counted as needing review.
+  const posted = await db.orderCost.findMany({ where: { orderId, sourceType: "INVENTORY_MOVEMENT", voidedAt: null }, select: { sourceId: true, amount: true } });
+  const postedBy = new Map(posted.map((p) => [p.sourceId, toCents(p.amount)]));
+  const total = posted.reduce((s, p) => s + toCents(p.amount), 0n);
   let unknownCost = 0;
   const lines = moves.map((m) => {
-    // Issues are negative quantities; the order's cost is their positive total (reversals / returns subtract).
-    const sign = m.quantity.toString().startsWith("-") ? 1n : -1n;
-    if (m.totalCost === null) unknownCost += 1;
-    else total += sign * toCents(m.totalCost);
+    if (!postedBy.has(m.id) && (m.type !== "RETURN" || !m.quantity.toString().startsWith("-"))) unknownCost += 1;
     const g = groups.find((x) => x.id === m.orderGroupId);
     return { movementId: m.id, date: dateToString(m.movementDate), type: m.type, product: m.product.name, quantity: m.quantity.toString(), unit: m.unit, unitCost: m.unitCost?.toString() ?? null, totalCost: m.totalCost?.toString() ?? null, itemLabel: g ? itemLabel(g.position, g.name) : null };
   });
@@ -304,6 +322,10 @@ const entrySchema = z.object({
   costDate: z.string().refine((v) => /^\d{4}-\d{2}-\d{2}$/.test(v), "اختار التاريخ").refine((v) => v <= todayDateString(), "التاريخ مينفعش يكون في المستقبل"),
   description: z.string().trim().max(200).optional().transform((v) => v || undefined),
   notes: z.string().trim().max(500).optional().transform((v) => v || undefined),
+  /** Phase 3: supplier invoice / receipt photo. */
+  attachmentId: z.uuid().optional().or(z.literal("").transform(() => undefined)),
+  /** Phase 3: a material that looks like inventory material of the same item, confirmed as a separate purchase. */
+  confirmSeparateFromInventory: z.boolean().optional(),
 });
 
 type ParsedEntry = { usage: { quantity: bigint; unit: string; unitCost: bigint | null } | null; amount: Cents };
@@ -348,6 +370,8 @@ export async function openOrderForCost(tx: DbTransaction, actor: Actor, orderId:
   if (!(await lockOrder(tx, orderId)) || !(await canAccessOrder(tx, actor, orderId))) throw new AppError("NOT_FOUND", "الأوردر مش موجود");
   const order = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { number: true, costStatus: true } });
   if (order.costStatus === "CLOSED") throw new AppError("CONFLICT", "تكاليف الأوردر ده مقفولة. افتحها من «التكاليف» الأول (أو عدّل سطر موجود) عشان تضيف تكلفة.");
+  // Phase 3: an order recognised in a closed accounting month keeps its results.
+  await assertOrderPeriodOpen(tx, orderId);
   return { number: order.number };
 }
 
@@ -369,6 +393,23 @@ type EntryInput = z.output<typeof entrySchema>;
 /** Inserts ONE draft cost row (caller holds the order via openOrderForCost). Shared by single and batch entry. */
 async function insertDraft(tx: DbTransaction, actor: Actor, input: Omit<EntryInput, "orderId">, orderId: string, orderNumber: number, money: ParsedEntry) {
   await checkRefs(tx, orderId, input.orderGroupId, input.supplierId);
+  await assertPeriodOpen(tx, input.costDate, "التكلفة");
+  await assertLinkableAttachment(tx, actor, input.attachmentId);
+  // Phase 3: never count the same material twice — a manual material line on an item that already
+  // has inventory material (or the same material name) needs an explicit confirmation.
+  let duplicateConfirmedAt: Date | null = null;
+  if (input.category === "MATERIALS" || input.category === "PACKAGING") {
+    const norm = (s: string | null | undefined) => (s ?? "").trim().toLowerCase();
+    const inventory = await tx.orderCost.findMany({ where: { orderId, sourceType: "INVENTORY_MOVEMENT", voidedAt: null }, select: { orderGroupId: true, materialName: true, amount: true } });
+    const similar = inventory.filter((i) => (input.orderGroupId && i.orderGroupId === input.orderGroupId) || (input.materialName && norm(i.materialName) === norm(input.materialName)));
+    if (similar.length > 0) {
+      if (!input.confirmSeparateFromInventory) {
+        const names = [...new Set(similar.map((x) => x.materialName).filter(Boolean))].join("، ");
+        bad("confirmSeparateFromInventory", `الخامة دي (${names}) متحسوبة بالفعل من المخزن على نفس البند — لو دي شراء منفصل فعلًا أكّد، غير كده متسجلهاش`);
+      }
+      duplicateConfirmedAt = new Date();
+    }
+  }
   const cost = await tx.orderCost.create({
     data: {
       orderId,
@@ -384,6 +425,8 @@ async function insertDraft(tx: DbTransaction, actor: Actor, input: Omit<EntryInp
       costDate: dateFromString(input.costDate),
       supplierId: input.supplierId ?? null,
       notes: input.notes,
+      attachmentId: input.attachmentId ?? null,
+      duplicateConfirmedAt,
       ...bookingState("draft"),
       idempotencyKey: input.idempotencyKey,
       recordedById: actor.id,
@@ -455,10 +498,21 @@ export async function recordCostEntries(db: PrismaClient, actor: Actor, payload:
         return [e.idempotencyKey, e.id] as const;
       }));
       const out: { costId: string; created: boolean }[] = [];
-      for (const r of rows) {
+      for (const [i, r] of rows.entries()) {
         const prior = done.get(r.input.idempotencyKey);
-        if (prior) out.push({ costId: prior, created: false });
-        else out.push({ costId: await insertDraft(tx, actor, r.input, orderId, order.number, r.money), created: true });
+        if (prior) {
+          out.push({ costId: prior, created: false });
+          continue;
+        }
+        try {
+          out.push({ costId: await insertDraft(tx, actor, r.input, orderId, order.number, r.money), created: true });
+        } catch (error) {
+          // Row-level errors (e.g. «same material as inventory») go back to THAT row.
+          if (!opts.flatErrors && error instanceof AppError && error.code === "VALIDATION_ERROR" && error.fieldErrors) {
+            throw new AppError("VALIDATION_ERROR", error.message, { fieldErrors: Object.fromEntries(Object.entries(error.fieldErrors).map(([k, v]) => [`entries.${i}.${k}`, v])) });
+          }
+          throw error;
+        }
       }
       if (out.some((o) => o.created)) await markCostsInProgress(tx, orderId);
       return { entries: out };
@@ -513,7 +567,8 @@ const closeSchema = z.object({
  * repeat: an already-closed order is left as is (nothing posted twice).
  */
 export async function closeOrderCosts(db: PrismaClient, actor: Actor, payload: unknown) {
-  requireOwner(actor);
+  // Phase 3: its own permission (the owner has it; staff only when granted).
+  assertPermission(actor, "costs:close");
   const parsed = closeSchema.safeParse(payload);
   if (!parsed.success) throw new AppError("VALIDATION_ERROR", "البيانات المرسلة غير صحيحة");
   const input = parsed.data;
@@ -522,6 +577,9 @@ export async function closeOrderCosts(db: PrismaClient, actor: Actor, payload: u
     const order = await tx.order.findUniqueOrThrow({ where: { id: input.orderId }, select: { number: true, costStatus: true, costVersion: true } });
     if (order.costStatus === "CLOSED") return { changed: false, posted: 0 };
     if (order.costVersion !== input.expectedVersion) throw new AppError("CONFLICT", "التكاليف اتعدلت من شوية. افتح الصفحة تاني وراجع قبل القفل.");
+    // Phase 3 review: nothing unposted, duplicated, unallocated or still being purchased.
+    await assertClosable(tx, actor, input.orderId);
+    await assertOrderPeriodOpen(tx, input.orderId);
     const costs = await tx.orderCost.findMany({ where: { orderId: input.orderId, voidedAt: null }, select: { id: true, isDraft: true, supplierId: true, amount: true } });
     if (costs.length === 0 && !input.confirmZero) {
       throw new AppError("VALIDATION_ERROR", undefined, { fieldErrors: { confirmZero: ["مفيش ولا تكلفة. أكّد إن تكاليف الأوردر ده فعلًا صفر"] } });
@@ -570,7 +628,7 @@ const reopenSchema = z.object({ orderId: z.uuid(), expectedVersion: z.number().i
 
 /** Reopens closed costs (owner). Posted costs stay posted — new entries are drafts until the next close. */
 export async function reopenOrderCosts(db: PrismaClient, actor: Actor, payload: unknown) {
-  requireOwner(actor);
+  assertPermission(actor, "costs:close");
   const parsed = reopenSchema.safeParse(payload);
   if (!parsed.success) bad("reason", parsed.error.issues[0]?.message ?? "اكتب السبب");
   const input = parsed.data;
@@ -648,6 +706,13 @@ export async function amendCostEntry(db: PrismaClient, actor: Actor, payload: un
     });
     if (c.voidedAt) throw new AppError("CONFLICT", "التكلفة دي ملغية");
     if (c.version !== input.expectedVersion) throw new AppError("CONFLICT", "التكلفة دي اتعدلت من شوية. افتح الصفحة تاني وراجع.");
+    if ((await tx.orderCost.findUniqueOrThrow({ where: { id: input.costId }, select: { sourceType: true } })).sourceType) {
+      throw new AppError("CONFLICT", "دي تكلفة خامة من المخزن بتكلفة يوم الصرف — بتتصلح بإلغاء حركة المخزن، مش بالتعديل");
+    }
+    // Phase 3: a closed accounting month keeps its results (old date, new date and the order's month).
+    await assertPeriodOpen(tx, c.costDate, "تعديل التكلفة");
+    if (input.costDate) await assertPeriodOpen(tx, input.costDate, "تعديل التكلفة");
+    await assertOrderPeriodOpen(tx, c.orderId);
     if (!c.isDraft || c.order.costStatus === "CLOSED") {
       if (!isOwner(actor)) throw new AppError("FORBIDDEN", "تعديل تكلفة متسجلة للمدير بس");
       if (!input.reason || input.reason.length < 3) bad("reason", "اكتب سبب التعديل");

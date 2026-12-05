@@ -145,6 +145,8 @@ revenue is invented and nothing is counted twice. CSV at
 
 ## 11. Phase 3 contracts (not implemented)
 
+> **Implemented in Phase 3** — see [financial-accounting.md](financial-accounting.md) §2.
+
 Phase 3 accounting must consume these, not recompute them:
 
 1. **Material cost** = one entry per `stock_movements` row of type

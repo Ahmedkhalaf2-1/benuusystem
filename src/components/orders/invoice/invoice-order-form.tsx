@@ -40,7 +40,7 @@ type Common = {
 
 type Props =
   | (Common & { mode: "create"; accounts: AccountOption[]; treasuryCutover: string | null })
-  | (Common & { mode: "edit"; orderId: string; orderLabel: string; version: string; paid: string; originalTotal: string; canEditPrice: boolean; canCancel: boolean });
+  | (Common & { mode: "edit"; orderId: string; orderLabel: string; version: string; paid: string; originalTotal: string; canEditPrice: boolean; canCancel: boolean; canRefund?: boolean; refundAccounts?: AccountOption[] });
 
 function Card({ title, icon: Icon, children, aside }: { title: string; icon: typeof User; children: React.ReactNode; aside?: React.ReactNode }) {
   return (
@@ -125,6 +125,10 @@ export function InvoiceOrderForm(props: Props) {
   const paidBefore = props.mode === "edit" ? toCents(props.paid) : 0n;
   const originalTotal = props.mode === "edit" ? toCents(props.originalTotal) : null;
   const totalChanged = originalTotal !== null && total !== null && total !== originalTotal;
+  // Phase 3: a reduced (or cancelled) invoice below what was collected needs an explicit decision for the difference.
+  const [excess, setExcess] = useState<{ kind: "REFUND" | "CREDIT" | ""; accountId: string; reason: string }>({ kind: "", accountId: "", reason: "" });
+  const newDue = draft.status === "CANCELLED" ? 0n : (total ?? 0n);
+  const excessAmount = props.mode === "edit" && paidBefore > newDue ? paidBefore - newDue : 0n;
   const advanceCents = parseMoney(draft.advance.trim()) ?? 0n;
   const cutover = props.mode === "create" ? props.treasuryCutover : null;
   const advanceBeforeTreasury = cutover !== null && isValidDateString(draft.advancePaidAt) && draft.advancePaidAt < cutover;
@@ -210,7 +214,13 @@ export function InvoiceOrderForm(props: Props) {
       const result =
         props.mode === "create"
           ? await createOrderAction(toCreatePayload(draft, requestId, advanceBeforeTreasury ? "" : advanceAccountId), accessPayload)
-          : await updateOrderAction(toUpdatePayload(draft, props.orderId, props.version, confirmPrice), accessPayload);
+          : await updateOrderAction(
+              {
+                ...toUpdatePayload(draft, props.orderId, props.version, confirmPrice),
+                ...(excessAmount > 0n && excess.kind ? { excessResolution: { kind: excess.kind, accountId: excess.accountId, reason: excess.reason } } : {}),
+              } as Parameters<typeof updateOrderAction>[0],
+              accessPayload,
+            );
       if (result && !result.ok) {
         const split = splitErrors(result.fieldErrors ?? {});
         setErrors(split.order);
@@ -356,7 +366,41 @@ export function InvoiceOrderForm(props: Props) {
           <Field label="سبب التعديل" htmlFor="editReason" optional hint="بيتسجل مع النسخة القديمة والجديدة من الفاتورة">
             <Input id="editReason" value={draft.editReason} maxLength={300} onChange={(e) => set("editReason", e.target.value)} />
           </Field>
-          <p className="text-sm text-graphite">المدفوع لحد دلوقتي: <span className="font-semibold text-ink">{formatMoney(paidBefore)}</span> — إجمالي الفاتورة مينفعش يقل عنه.</p>
+          <p className="text-sm text-graphite">المدفوع لحد دلوقتي: <span className="font-semibold text-ink">{formatMoney(paidBefore)}</span> — إجمالي الفاتورة مينفعش يقل عنه إلا بقرار صريح للفرق.</p>
+          {excessAmount > 0n && (
+            <div className="space-y-3 rounded-xl border border-warning bg-warning-soft p-3" data-testid="excess-resolution" data-error={Object.keys(errors).some((k) => k.startsWith("excessResolution")) ? "true" : undefined}>
+              <p className="text-sm font-semibold">
+                العميل دفع {formatMoney(excessAmount)} زيادة عن الفاتورة الجديدة. القرار ده بيتسجل كحركة منفصلة (الدفعات الأصلية مبتتلمسش):
+              </p>
+              {props.canRefund ? (
+                <>
+                  <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="قرار الفرق">
+                    {([["REFUND", "يرجع للعميل (فلوس خارجة)"], ["CREDIT", "يتسجل رصيد دائن للعميل"]] as const).map(([k, label]) => (
+                      <button key={k} type="button" role="radio" aria-checked={excess.kind === k} onClick={() => setExcess((e) => ({ ...e, kind: k }))} className={chip(excess.kind === k)}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {excess.kind === "REFUND" && (props.refundAccounts?.length ?? 0) > 0 && (
+                    <Field label="من حساب" htmlFor="excessAccount">
+                      <select id="excessAccount" className="h-11 w-full rounded-xl border border-line bg-surface px-3" value={excess.accountId} onChange={(e) => setExcess((x) => ({ ...x, accountId: e.target.value }))}>
+                        <option value="">اختار الحساب</option>
+                        {props.refundAccounts!.map((a) => (
+                          <option key={a.id} value={a.id}>{a.name}</option>
+                        ))}
+                      </select>
+                    </Field>
+                  )}
+                  <Field label="سبب تخفيض الفاتورة" htmlFor="excessReason">
+                    <Input id="excessReason" value={excess.reason} maxLength={500} onChange={(e) => setExcess((x) => ({ ...x, reason: e.target.value }))} />
+                  </Field>
+                  {(errors["excessResolution.reason"] || errors["excessResolution.kind"] || errors.accountId) && <p className="text-sm text-destructive">{errors["excessResolution.reason"] ?? errors["excessResolution.kind"] ?? errors.accountId}</p>}
+                </>
+              ) : (
+                <p className="text-sm text-destructive">ده محتاج صلاحية «يرجّع فلوس لعميل / يعمل رصيد دائن».</p>
+              )}
+            </div>
+          )}
         </Card>
       )}
 

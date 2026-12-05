@@ -43,6 +43,8 @@ describe.skipIf(!canRun)("backup & restore with design files (real scripts)", ()
   let admin: Client;
   const key = (sha: string) => `${sha.slice(0, 2)}/${sha}.png`;
   const sha = "ab".padEnd(64, "c");
+  /** Phase 3: a payment proof in the same private storage. */
+  const proofSha = "cd".padEnd(64, "e");
 
   beforeAll(async () => {
     admin = new Client({ connectionString: urlFor("postgres") });
@@ -55,12 +57,15 @@ describe.skipIf(!canRun)("backup & restore with design files (real scripts)", ()
     const owner = randomUUID();
     await c.query(`INSERT INTO users (id, name, email, password_hash, role, permissions, updated_at) VALUES ($1,'مالك','o@x.test','x','OWNER_ADMIN','{}',now())`, [owner]);
     await c.query(`INSERT INTO design_assets (id, title, kind, storage_key, sha256, mime_type, size_bytes, original_name, uploaded_by_id) VALUES ($1,'لوجو','DESIGN',$2,$3,'image/png',12,'logo.png',$4)`, [randomUUID(), key(sha), sha, owner]);
+    await c.query(`INSERT INTO financial_attachments (id, kind, storage_key, sha256, mime_type, size_bytes, original_name, uploaded_by_id) VALUES ($1,'PAYMENT_PROOF',$2,$3,'image/png',12,'proof.png',$4)`, [randomUUID(), key(proofSha), proofSha, owner]);
     await c.end();
     work = mkdtempSync(path.join(tmpdir(), "bp-backup-"));
     uploads = path.join(work, "uploads");
     backups = path.join(work, "backups");
     mkdirSync(path.join(uploads, sha.slice(0, 2)), { recursive: true });
     writeFileSync(path.join(uploads, key(sha)), Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 1, 2, 3, 4]));
+    mkdirSync(path.join(uploads, proofSha.slice(0, 2)), { recursive: true });
+    writeFileSync(path.join(uploads, key(proofSha)), Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 5, 6, 7, 8]));
   });
   afterAll(async () => {
     await admin?.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
@@ -80,7 +85,7 @@ describe.skipIf(!canRun)("backup & restore with design files (real scripts)", ()
       encoding: "utf8",
     });
     expect(backup.status, backup.stderr + backup.stdout).toBe(0);
-    expect(backup.stdout).toMatch(/uploads\.tar\.gz \(1 files\)/);
+    expect(backup.stdout).toMatch(/uploads\.tar\.gz \(2 files\)/);
     const files = readdirSync(backups);
     const dump = files.find((f) => /\.dump$/.test(f))!;
     const tar = files.find((f) => /\.uploads\.tar\.gz$/.test(f))!;
@@ -89,7 +94,20 @@ describe.skipIf(!canRun)("backup & restore with design files (real scripts)", ()
     const drill = spawnSync("bash", [path.join(ROOT, "deploy/restore-drill.sh"), path.join(backups, dump), path.join(backups, tar)], { env: { ...process.env, ...adminEnv(), PG_CMD_PREFIX: pgPrefix }, encoding: "utf8" });
     expect(drill.status, drill.stderr + drill.stdout).toBe(0);
     expect(drill.stdout).toMatch(/design files ok \(1 referenced, all present\)/);
+    expect(drill.stdout).toMatch(/financial attachments ok \(1 referenced, all present\)/);
     expect(drill.stdout).toMatch(/RESTORE DRILL PASSED/);
+  });
+
+  it("the restore drill FAILS when a referenced financial attachment is missing", () => {
+    const partial = path.join(work, "partial");
+    mkdirSync(path.join(partial, sha.slice(0, 2)), { recursive: true });
+    writeFileSync(path.join(partial, key(sha)), Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 1, 2, 3, 4]));
+    const tarFile = path.join(work, "no-proof.uploads.tar.gz");
+    execFileSync("tar", ["-C", partial, "-czf", tarFile, "."]);
+    const dump = readdirSync(backups).find((f) => /\.dump$/.test(f))!;
+    const drill = spawnSync("bash", [path.join(ROOT, "deploy/restore-drill.sh"), path.join(backups, dump), tarFile], { env: { ...process.env, ...adminEnv(), PG_CMD_PREFIX: pgPrefix }, encoding: "utf8" });
+    expect(drill.status).not.toBe(0);
+    expect(drill.stderr).toMatch(/missing financial attachment/);
   });
 
   it("the restore drill FAILS when a referenced design file is missing from the uploads archive", () => {

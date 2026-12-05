@@ -1,3 +1,4 @@
+import { assertOrderPeriodOpen, assertPeriodOpen } from "./period-lock";
 import { createHash, randomUUID } from "node:crypto";
 import type { PrismaClient } from "@/generated/prisma/client";
 import type { OrderStatus, PrintOperation, QuantityUnit } from "@/generated/prisma/enums";
@@ -790,6 +791,9 @@ export async function recordDelivery(db: PrismaClient, actor: Actor, payload: Re
         const ctx = await openOrderForWrite(tx, actor, input.orderId);
         const twin = await tx.delivery.findUnique({ where: { idempotencyKey: firstRowKey(input) }, select: { id: true } });
         if (twin) return { id: twin.id, replayed: true };
+        // A delivery decides the month an order is recognised in (and its overdue countdown).
+        await assertPeriodOpen(tx, input.deliveredAt, "التسليم");
+        await assertOrderPeriodOpen(tx, input.orderId);
         const g = findGroup(ctx.groups, input.orderGroupId);
         if (g.dependency) {
           const src = ctx.groups.find((x) => x.id === g.dependency!.sourceGroupId);
@@ -958,6 +962,9 @@ export async function voidDelivery(db: PrismaClient, actor: Actor, payload: { id
   if (!row) throw new AppError("NOT_FOUND", "التسليم مش موجود");
   return db.$transaction(async (tx) => {
     await lockOrder(tx, row.orderId);
+    const dated = await tx.delivery.findUniqueOrThrow({ where: { id }, select: { deliveredAt: true } });
+    await assertPeriodOpen(tx, dated.deliveredAt, "إلغاء التسليم");
+    await assertOrderPeriodOpen(tx, row.orderId);
     const updated = await tx.delivery.updateMany({ where: { id, voidedAt: null }, data: { voidedAt: new Date(), voidedById: actor.id, voidReason: reason } });
     if (updated.count === 0) throw new AppError("CONFLICT", "التسليم ده ملغي بالفعل");
     const rec = await tx.delivery.findUniqueOrThrow({ where: { id }, select: { orderId: true, quantity: true, orderGroupSize: { select: { label: true } } } });

@@ -48,14 +48,21 @@ export function describeOperations(operations: readonly PrintOperation[]): strin
     .join(" + ");
 }
 
-export const PAYMENT_METHODS: readonly PaymentMethod[] = ["CASH", "BANK_TRANSFER", "INSTAPAY", "OTHER"];
+/** Methods a person picks when money actually moves (credit settlements are internal). */
+export const PAYMENT_METHODS: readonly PaymentMethod[] = ["CASH", "INSTAPAY", "VODAFONE_CASH", "BANK_TRANSFER", "OTHER"];
 
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   CASH: "نقدي",
   BANK_TRANSFER: "تحويل بنكي",
   INSTAPAY: "InstaPay",
   OTHER: "أخرى",
+  VODAFONE_CASH: "فودافون كاش",
+  CUSTOMER_CREDIT: "رصيد دائن للعميل",
+  SUPPLIER_CREDIT: "رصيد دائن عند المورد",
 };
+
+/** Settlements from a credit balance: no money moves, so the treasury never counts them. */
+export const NON_CASH_METHODS: readonly PaymentMethod[] = ["CUSTOMER_CREDIT", "SUPPLIER_CREDIT"];
 
 /** Suggestions only — employees can type anything. */
 export const PRODUCT_SUGGESTIONS: readonly { name: string; unit: QuantityUnit }[] = [

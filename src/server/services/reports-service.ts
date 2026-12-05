@@ -1,3 +1,4 @@
+import { supplierTotals } from "./supplier-account-service";
 import type { CostCategory, ExpenseCategory, OrderStatus, PaymentMethod, WorkerPaymentType } from "@/generated/prisma/enums";
 import { assertPermission } from "@/lib/auth/permissions";
 import type { DbClient } from "@/lib/db/prisma";
@@ -5,7 +6,8 @@ import { dateFromString, dateToString, todayDateString } from "@/lib/dates";
 import { EXPENSE_CATEGORY_LABELS } from "@/lib/finance/labels";
 import { centsToDecimalString, toCents, type Cents } from "@/lib/money";
 import { sharePercent, trailingMonths } from "@/lib/reports/period";
-import { paidByCostIds, paidByExpenseIds, supplierBalances } from "@/server/repositories/payable-repository";
+import { paidByOrderIds } from "@/server/repositories/order-repository";
+import { paidByCostIds, paidByExpenseIds } from "@/server/repositories/payable-repository";
 import { balancesByWorker } from "@/server/repositories/worker-repository";
 import type { Actor } from "./actor";
 import { laborByOrders, laborTotals } from "./labor-service";
@@ -54,10 +56,11 @@ export type CashFlow = {
 export async function getCashFlow(db: DbClient, actor: Actor, range: Range): Promise<CashFlow> {
   guard(actor);
   const paid = between(range);
-  const out = (where: object) => db.outgoingPayment.aggregate({ where: { voidedAt: null, paidAt: paid, ...where }, _sum: { amount: true }, _count: { _all: true } });
+  // Cash only: settlements from a customer / supplier credit move no money (Phase 3).
+  const out = (where: object) => db.outgoingPayment.aggregate({ where: { voidedAt: null, paidAt: paid, method: { notIn: ["CUSTOMER_CREDIT", "SUPPLIER_CREDIT"] }, ...where }, _sum: { amount: true }, _count: { _all: true } });
   const [customers, costs, expenses, wages, advances] = await Promise.all([
-    db.orderPayment.aggregate({ where: { voidedAt: null, paidAt: paid }, _sum: { amount: true }, _count: { _all: true } }),
-    out({ orderCostId: { not: null } }),
+    db.orderPayment.aggregate({ where: { voidedAt: null, paidAt: paid, method: { notIn: ["CUSTOMER_CREDIT", "SUPPLIER_CREDIT"] } }, _sum: { amount: true }, _count: { _all: true } }),
+    out({ OR: [{ orderCostId: { not: null } }, { procurementId: { not: null } }] }),
     out({ expenseId: { not: null } }),
     out({ workerId: { not: null }, workerPaymentType: "WAGE" }),
     out({ workerId: { not: null }, workerPaymentType: "ADVANCE" }),
@@ -72,10 +75,10 @@ export async function getCashFlow(db: DbClient, actor: Actor, range: Range): Pro
   const [inRows, outRows] = await Promise.all([
     db.$queryRaw<{ m: string; s: string }[]>`
       SELECT to_char(paid_at, 'YYYY-MM') AS m, SUM(amount)::text AS s FROM order_payments
-      WHERE voided_at IS NULL AND paid_at >= ${dateFromString(seriesFrom)} AND paid_at <= ${dateFromString(range.to)} GROUP BY 1`,
+      WHERE voided_at IS NULL AND method::text NOT IN ('CUSTOMER_CREDIT', 'SUPPLIER_CREDIT') AND paid_at >= ${dateFromString(seriesFrom)} AND paid_at <= ${dateFromString(range.to)} GROUP BY 1`,
     db.$queryRaw<{ m: string; s: string }[]>`
       SELECT to_char(paid_at, 'YYYY-MM') AS m, SUM(amount)::text AS s FROM outgoing_payments
-      WHERE voided_at IS NULL AND paid_at >= ${dateFromString(seriesFrom)} AND paid_at <= ${dateFromString(range.to)} GROUP BY 1`,
+      WHERE voided_at IS NULL AND method::text NOT IN ('CUSTOMER_CREDIT', 'SUPPLIER_CREDIT') AND paid_at >= ${dateFromString(seriesFrom)} AND paid_at <= ${dateFromString(range.to)} GROUP BY 1`,
   ]);
   const inMap = new Map(inRows.map((r) => [r.m, r.s]));
   const outMap = new Map(outRows.map((r) => [r.m, r.s]));
@@ -125,7 +128,7 @@ export async function listCashMovements(db: DbClient, actor: Actor, filter: Move
   const [incoming, outgoing] = await Promise.all([
     wantIn
       ? db.orderPayment.findMany({
-          where: { paidAt: paid },
+          where: { paidAt: paid, method: { notIn: ["CUSTOMER_CREDIT", "SUPPLIER_CREDIT"] } },
           select: {
             id: true, amount: true, paidAt: true, method: true, isAdvance: true, createdAt: true, voidReason: true, voidedAt: true,
             recordedBy: { select: { name: true } },
@@ -242,7 +245,12 @@ export async function getReceivables(db: DbClient, actor: Actor, opts: { q?: str
            o.delivery_date AS delivery, c.id AS cid, c.name AS cname
     FROM orders o
     JOIN customers c ON c.id = o.customer_id
-    LEFT JOIN (SELECT order_id, SUM(amount) AS paid FROM order_payments WHERE voided_at IS NULL GROUP BY order_id) p ON p.order_id = o.id
+    LEFT JOIN (SELECT x.order_id, SUM(x.amount) AS paid FROM (
+                 SELECT order_id, amount FROM order_payments WHERE voided_at IS NULL
+                 UNION ALL
+                 -- Phase 3: excess refunded / kept as customer credit is resolved.
+                 SELECT order_id, -amount FROM customer_credit_entries WHERE voided_at IS NULL AND order_id IS NOT NULL AND kind IN ('FROM_ORDER', 'REFUND')
+               ) x GROUP BY x.order_id) p ON p.order_id = o.id
     WHERE o.archived_at IS NULL
       AND ((o.status <> 'CANCELLED' AND o.total_price <> COALESCE(p.paid, 0))
        OR (o.status = 'CANCELLED' AND COALESCE(p.paid, 0) > 0))`;
@@ -309,9 +317,10 @@ export async function getPayables(db: DbClient, actor: Actor, opts: { q?: string
   guard(actor);
   const [suppliers, balances, looseCosts, expenses] = await Promise.all([
     db.supplier.findMany({ select: { id: true, name: true, phone: true } }),
-    supplierBalances(db),
+    supplierTotals(db),
     db.orderCost.findMany({
-      where: { voidedAt: null, isDraft: false, supplierId: null },
+      // Inventory-derived costs are owed through their purchase (supplier account), never as a loose cost.
+      where: { voidedAt: null, isDraft: false, supplierId: null, sourceType: null },
       select: { id: true, amount: true, category: true, description: true, costDate: true, order: { select: { id: true, number: true, title: true } } },
     }),
     db.generalExpense.findMany({
@@ -324,8 +333,8 @@ export async function getPayables(db: DbClient, actor: Actor, opts: { q?: string
   const q = opts.q?.trim().toLowerCase();
   const supplierRows = suppliers
     .map((s) => {
-      const b = balances.get(s.id) ?? { purchased: 0n, paid: 0n, outstanding: 0n };
-      return { id: s.id, name: s.name, phone: s.phone, purchased: b.purchased, paid: b.paid, outstanding: b.outstanding };
+      const b = balances.get(s.id) ?? { obligations: 0n, paid: 0n, balance: 0n, credit: 0n };
+      return { id: s.id, name: s.name, phone: s.phone, purchased: b.obligations, paid: b.paid, outstanding: b.balance };
     })
     .filter((s) => s.outstanding !== 0n)
     .filter((s) => !q || s.name.toLowerCase().includes(q))
@@ -338,7 +347,7 @@ export async function getPayables(db: DbClient, actor: Actor, opts: { q?: string
     .map((e) => ({ ...e, remaining: toCents(e.amount) - (expensePaid.get(e.id) ?? 0n) }))
     .filter((e) => e.remaining > 0n);
 
-  const supplierTotal = [...balances.values()].reduce((s, b) => s + (b.outstanding > 0n ? b.outstanding : 0n), 0n);
+  const supplierTotal = [...balances.values()].reduce((s, b) => s + (b.balance > 0n ? b.balance : 0n), 0n);
   const costTotal = unpaidCosts.reduce((s, c) => s + c.remaining, 0n);
   const expenseTotal = unpaidExpenses.reduce((s, e) => s + e.remaining, 0n);
   return {
@@ -471,11 +480,11 @@ export async function getOrderContributions(
   if (ids.length === 0) return [];
   const [costs, payments, labor, logCounts] = await Promise.all([
     db.orderCost.groupBy({ by: ["orderId", "category"], where: { orderId: { in: ids }, voidedAt: null, isDraft: false }, _sum: { amount: true } }),
-    db.orderPayment.groupBy({ by: ["orderId"], where: { orderId: { in: ids }, voidedAt: null }, _sum: { amount: true } }),
+    paidByOrderIds(db, ids),
     laborByOrders(db, actor, ids),
     db.workerWorkLog.groupBy({ by: ["orderId"], where: { orderId: { in: ids }, voidedAt: null }, _count: { _all: true } }),
   ]);
-  const paidMap = new Map(payments.map((p) => [p.orderId, toCents(p._sum.amount)]));
+  const paidMap = payments;
   const logged = new Set(logCounts.map((l) => l.orderId));
   return orders.map((o) => {
     let materials = 0n, outside = 0n, other = 0n;

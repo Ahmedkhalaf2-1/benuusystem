@@ -18,6 +18,9 @@ import { formatOrderNumber } from "@/lib/orders/labels";
 import { SALE_UNIT_LABELS } from "@/lib/orders/work-kinds";
 import { cn } from "@/lib/utils";
 import { getCostWorkspace } from "@/server/services/cost-review-service";
+import { getClosingReview } from "@/server/services/cost-closing-service";
+import { allocateSharedCostAction, confirmNotDuplicateAction } from "@/app/(app)/accounts/finance-actions";
+import { ActionForm, Inline, inputClass } from "@/components/inventory/action-form";
 import { getOrderProfitability } from "@/server/services/profitability-service";
 import { ProfitabilityPanel } from "@/components/finance/profitability-panel";
 import { COST_STATUS_LABELS } from "@/lib/finance/cost-review-labels";
@@ -42,6 +45,11 @@ export default async function OrderCostsPage(props: PageProps<"/costs/orders/[id
   const today = todayDateString();
   // Profit is owner-only (company figures); staff with costs access never see it.
   const profit = hasPermission(user, "finance:reports") && hasPermission(user, "labor:view") ? await getOrderProfitability(prisma, user, ws.order.id) : null;
+  // Phase 3: closing review (blockers) and who may close.
+  const canClose = hasPermission(user, "costs:close");
+  const review = await getClosingReview(prisma, user, ws.order.id);
+  const suspects = new Set(review.blockers.duplicates.map((d) => d.costId));
+  const multiDept = new Set(ws.items.map((i) => i.departmentName ?? "")).size > 1;
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
@@ -122,6 +130,8 @@ export default async function OrderCostsPage(props: PageProps<"/costs/orders/[id
                     <span className="ms-2 rounded-full bg-well px-2 py-0.5 text-xs font-normal text-graphite">{COST_CATEGORY_LABELS[e.category]}</span>
                     {e.draft && !e.voided && <span className="ms-1 rounded-full bg-warning-soft px-2 py-0.5 text-xs text-warning-ink">مسودة</span>}
                     {e.voided && <span className="ms-1 rounded-full bg-danger-soft px-2 py-0.5 text-xs text-danger-ink">ملغية</span>}
+                    {e.source === "inventory" && <span className="ms-1 rounded-full bg-violet-soft px-2 py-0.5 text-xs text-violet" data-testid="inventory-cost-badge">من المخزن — تلقائي</span>}
+                    {suspects.has(e.id) && <span className="ms-1 rounded-full bg-warning-soft px-2 py-0.5 text-xs text-warning-ink">ممكن تكون متكررة مع المخزن</span>}
                   </p>
                   <span className="tabular font-display font-semibold">{formatMoneyString(e.amount)}</span>
                 </div>
@@ -146,7 +156,39 @@ export default async function OrderCostsPage(props: PageProps<"/costs/orders/[id
                     </ul>
                   </details>
                 )}
-                {!e.voided && canRecord && (owner || (e.draft && !closed)) && (
+                {!e.voided && canRecord && !closed && suspects.has(e.id) && (
+                  <ActionForm action={confirmNotDuplicateAction} submitLabel="دي شراء منفصل" variant="outline" className="mt-2">
+                    <input type="hidden" name="costId" value={e.id} />
+                    <input type="hidden" name="orderId" value={ws.order.id} />
+                    <input name="reason" required minLength={3} placeholder="ليه دي مش نفس خامة المخزن؟" aria-label="السبب" className={inputClass} />
+                  </ActionForm>
+                )}
+                {!e.voided && canRecord && !closed && multiDept && e.shared && !e.draft && (
+                  <details className="mt-2 rounded-xl bg-well text-sm" data-testid="shared-cost-allocation">
+                    <summary className="cursor-pointer px-3 py-2">تكلفة مشتركة على الأوردر — {e.allocationMethod ? `موزعة (${e.allocationMethod === "ITEM_VALUE" ? "حسب قيمة البنود" : e.allocationMethod === "EQUAL_ITEMS" ? "بالتساوي" : "يدوي"})` : "لسه متوزعتش على البنود"}</summary>
+                    <div className="px-3 pb-3">
+                      <ActionForm action={allocateSharedCostAction} submitLabel="وزّع">
+                        <input type="hidden" name="costId" value={e.id} />
+                        <input type="hidden" name="orderId" value={ws.order.id} />
+                        <Inline label="الطريقة">
+                          <select name="method" defaultValue={e.allocationMethod ?? "ITEM_VALUE"} className={inputClass}>
+                            <option value="ITEM_VALUE">حسب قيمة كل بند في الفاتورة</option>
+                            <option value="EQUAL_ITEMS">بالتساوي على البنود</option>
+                            <option value="MANUAL">يدوي (مبلغ لكل بند)</option>
+                          </select>
+                        </Inline>
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          {ws.items.map((it) => (
+                            <Inline key={it.id} label={`${it.label} (يدوي)`}>
+                              <input name={`share_${it.id}`} inputMode="decimal" dir="ltr" placeholder="0" className={`${inputClass} text-left`} />
+                            </Inline>
+                          ))}
+                        </div>
+                      </ActionForm>
+                    </div>
+                  </details>
+                )}
+                {!e.voided && !e.source && canRecord && (owner || (e.draft && !closed)) && (
                   <div className="mt-2 flex flex-wrap items-start gap-2">
                     {e.draft && !closed && <RemoveDraftButton costId={e.id} />}
                     <AmendEntryForm
@@ -171,7 +213,21 @@ export default async function OrderCostsPage(props: PageProps<"/costs/orders/[id
         </FlowCard>
       )}
 
-      {owner && (
+      {canClose && !closed && (
+        <section className="space-y-2 rounded-2xl border border-line bg-surface p-4 text-sm" data-testid="closing-review">
+          <h2 className="font-display font-semibold">مراجعة قبل القفل</h2>
+          <p className="text-graphite">من المخزن {formatMoneyString(review.totals.inventory)} · يدوي متسجل {formatMoneyString(review.totals.manual)} · مسودات {formatMoneyString(review.totals.draft)}</p>
+          <ul className="space-y-1">
+            <li className={review.blockers.unposted.length ? "text-red" : "text-success-ink"}>{review.blockers.unposted.length ? `✗ ${review.blockers.unposted.length} حركة مخزن من غير تكلفة متسجلة` : "✓ كل خامات المخزن متحسوبة"}</li>
+            <li className={review.blockers.duplicates.length ? "text-red" : "text-success-ink"}>{review.blockers.duplicates.length ? `✗ ${review.blockers.duplicates.length} تكلفة يدوي ممكن تكون متكررة مع المخزن` : "✓ مفيش تكرار مع المخزن"}</li>
+            <li className={review.blockers.unallocatedShared.length ? "text-red" : "text-success-ink"}>{review.blockers.unallocatedShared.length ? `✗ ${review.blockers.unallocatedShared.length} تكلفة مشتركة لسه متوزعتش على البنود` : "✓ التكاليف المشتركة موزعة"}</li>
+            <li className={review.blockers.openPurchases.length ? "text-red" : "text-success-ink"}>{review.blockers.openPurchases.length ? `✗ ${review.blockers.openPurchases.length} طلب شراء لسه متستلمش` : "✓ مفيش مشتريات معلقة"}</li>
+            {review.warnings.requirements.length > 0 && <li className="text-warning-ink">⚠ خامات مطلوبة لسه متصرفتش بالكامل: {review.warnings.requirements.map((r) => `${r.product} (${r.consumed}/${r.required})`).join("، ")}</li>}
+          </ul>
+        </section>
+      )}
+
+      {canClose && (
         <FlowCard title={closed ? "التكاليف مقفولة" : "قفل التكاليف"} icon={Lock}>
           {closed || status === "NEEDS_REVIEW" ? (
             <div className="space-y-3">

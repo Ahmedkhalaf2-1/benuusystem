@@ -21,22 +21,31 @@ export async function lockOrder(tx: DbTransaction, orderId: string): Promise<boo
   return rows.length > 0;
 }
 
-/** Sum of non-voided payments for one order. */
+/**
+ * What the customer has paid toward one order and that still sits on it:
+ * valid payments (cash, or settled from customer credit) − any excess that was
+ * explicitly refunded or moved to customer credit (Phase 3). Never cached.
+ */
 export async function sumValidPayments(db: DbClient, orderId: string): Promise<Cents> {
-  const result = await db.orderPayment.aggregate({
-    where: { orderId, voidedAt: null },
-    _sum: { amount: true },
-  });
-  return toCents(result._sum.amount);
+  return (await paidByOrderIds(db, [orderId])).get(orderId) ?? 0n;
 }
 
-/** Sum of non-voided payments per order, for list pages. */
+/** Net collected per order (see sumValidPayments), for list pages. */
 export async function paidByOrderIds(db: DbClient, orderIds: string[]): Promise<Map<string, Cents>> {
   if (orderIds.length === 0) return new Map();
-  const rows = await db.orderPayment.groupBy({
-    by: ["orderId"],
-    where: { orderId: { in: orderIds }, voidedAt: null },
-    _sum: { amount: true },
-  });
-  return new Map(rows.map((row) => [row.orderId, toCents(row._sum.amount)]));
+  const [rows, resolved] = await Promise.all([
+    db.orderPayment.groupBy({
+      by: ["orderId"],
+      where: { orderId: { in: orderIds }, voidedAt: null },
+      _sum: { amount: true },
+    }),
+    db.customerCreditEntry.groupBy({
+      by: ["orderId"],
+      where: { orderId: { in: orderIds }, voidedAt: null, kind: { in: ["FROM_ORDER", "REFUND"] } },
+      _sum: { amount: true },
+    }),
+  ]);
+  const out = new Map(rows.map((row) => [row.orderId, toCents(row._sum.amount)]));
+  for (const r of resolved) if (r.orderId) out.set(r.orderId, (out.get(r.orderId) ?? 0n) - toCents(r._sum.amount));
+  return out;
 }

@@ -1,3 +1,4 @@
+import { assertPeriodOpen } from "./period-lock";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { assertPermission } from "@/lib/auth/permissions";
 import { dateFromString } from "@/lib/dates";
@@ -62,6 +63,7 @@ export async function recordPayment(
       if (order.status === "CANCELLED") {
         throw new AppError("CONFLICT", "الأوردر ده ملغي ومينفعش تتسجل عليه دفعات");
       }
+      await assertPeriodOpen(tx, input.paidAt, "الدفعة");
 
       const paid = await sumValidPayments(tx, input.orderId);
       const remaining = toCents(order.totalPrice) - paid;
@@ -140,10 +142,13 @@ export async function voidPayment(
   return db.$transaction(async (tx) => {
     const payment = await tx.orderPayment.findUnique({
       where: { id: paymentId },
-      select: { id: true, orderId: true, amount: true, voidedAt: true },
+      select: { id: true, orderId: true, amount: true, voidedAt: true, paidAt: true, receiptId: true, method: true },
     });
     if (!payment) throw new AppError("NOT_FOUND", "الدفعة مش موجودة");
+    if (payment.receiptId) throw new AppError("CONFLICT", "الدفعة دي جزء من تحصيل موزع على أكتر من فاتورة — ألغِ التحصيل كله من حساب العميل");
+    if (payment.method === "CUSTOMER_CREDIT") throw new AppError("CONFLICT", "دي تسوية من رصيد العميل — ألغها من حساب العميل");
     await lockOrder(tx, payment.orderId);
+    await assertPeriodOpen(tx, payment.paidAt, "إلغاء الدفعة");
 
     // Re-check under the lock: a concurrent void may have won.
     const updated = await tx.orderPayment.updateMany({

@@ -1,8 +1,8 @@
+import { supplierTotals } from "./supplier-account-service";
 import { assertPermission, hasPermission } from "@/lib/auth/permissions";
 import type { DbClient } from "@/lib/db/prisma";
 import { dateFromString, monthRange, todayDateString } from "@/lib/dates";
 import { centsToDecimalString, toCents } from "@/lib/money";
-import { supplierBalances } from "@/server/repositories/payable-repository";
 import type { Actor } from "./actor";
 
 /**
@@ -75,7 +75,7 @@ export async function getExpenseTotals(db: DbClient, actor: Actor, range: Range)
 export async function getSupplierOutstandingTotal(db: DbClient, actor: Actor): Promise<string> {
   assertPermission(actor, "suppliers:view-balances");
   let total = 0n;
-  for (const b of (await supplierBalances(db)).values()) total += b.outstanding;
+  for (const b of (await supplierTotals(db)).values()) if (b.balance > 0n) total += b.balance;
   return centsToDecimalString(total);
 }
 

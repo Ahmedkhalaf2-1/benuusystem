@@ -165,7 +165,9 @@ describe.skipIf(!hasTestDatabase)("placement handovers & financial contracts (Po
     const ws = (await getCostWorkspace(db, owner, orderId))!;
     expect(ws.inventory.total).toBe("104.00");
     expect(ws.inventory.lines.map((l) => l.movementId)).toEqual([first.movementId, second.movementId]);
-    expect(ws.totals.posted).toBe("0.00"); // no manual cost row was created
+    // Phase 3: the two consumptions ARE the order's posted cost (one row each, marked as inventory) — no manual row.
+    expect(ws.totals.posted).toBe("104.00");
+    expect(ws.entries.map((e) => [e.source, e.amount])).toEqual([["inventory", "50.00"], ["inventory", "54.00"]]);
   });
 
   it("supplier obligations: only received goods, partial receipts, returns and receipt reversals — each traceable to its source", async () => {

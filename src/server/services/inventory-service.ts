@@ -1,3 +1,5 @@
+import { assertPeriodOpen } from "./period-lock";
+import { postInventoryCost } from "./inventory-cost-posting";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
@@ -218,6 +220,8 @@ export type MovementInput = {
 
 /** Posts one movement and its balance change (caller is inside a transaction). */
 export async function postMovement(tx: DbTransaction, actor: Actor, m: MovementInput) {
+  // Stock value, order costs and supplier obligations are dated by the movement: a closed month is final.
+  await assertPeriodOpen(tx, m.date, "حركة المخزن");
   const product = await productFor(tx, m.productId);
   const size = checkSize(product, m.size);
   if (m.quantity === 0n) bad("quantity", "اكتب الكمية");
@@ -276,6 +280,8 @@ export async function postMovement(tx: DbTransaction, actor: Actor, m: MovementI
     throw error;
   }
   await writeBalance(tx, product.id, size, b);
+  // Phase 3: an order's material cost is posted with the movement, exactly once (source = movement id).
+  if (m.orderId) await postInventoryCost(tx, actor.id, row.id);
   await recordAudit(tx, {
     userId: actor.id,
     action: AUDIT_ACTIONS.STOCK_MOVEMENT_RECORDED,

@@ -29,6 +29,12 @@ export default async function CustomerPage(props: PageProps<"/customers/[id]">) 
     <div className="mx-auto max-w-2xl space-y-4">
       <Flash message={typeof saved === "string" ? FLASH[saved] : undefined} />
       <BackLink href="/customers" label="العملاء" />
+      {hasPermission(user, "customers:view-balances") && (
+        <Link href={`/customers/${customer.id}/account`} className="flex min-h-12 items-center justify-between rounded-2xl border border-line bg-surface px-4 font-semibold hover:bg-well" data-testid="customer-account-link">
+          كشف الحساب والتحصيل
+          <span aria-hidden="true">←</span>
+        </Link>
+      )}
       <section className="stage relative overflow-hidden rounded-2xl p-5 text-on-panel">
         <div className="relative">
           <div className="flex items-center gap-3.5">

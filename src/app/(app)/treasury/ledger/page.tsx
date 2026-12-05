@@ -16,7 +16,7 @@ import { getLedger, getTreasuryOverview } from "@/server/services/treasury-servi
 export const metadata: Metadata = { title: "سجل حركات الخزنة" };
 
 export default async function TreasuryLedgerPage(props: PageProps<"/treasury/ledger">) {
-  const user = await requirePermission("treasury:manage");
+  const user = await requirePermission("treasury:view");
   const sp = await props.searchParams;
   const today = todayDateString();
   const month = monthRange(today);

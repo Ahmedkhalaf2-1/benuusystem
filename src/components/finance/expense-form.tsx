@@ -11,13 +11,34 @@ import { EXPENSE_CATEGORIES, EXPENSE_CATEGORY_LABELS, type PayStatus } from "@/l
 import { newRequestId } from "@/lib/request-id";
 import { recordExpenseSchema } from "@/lib/validations/finance";
 import { ChoiceCards } from "./choice-cards";
+import { AttachmentInput } from "./attachment-input";
 import { MoneyField } from "./money-field";
 import { PayNowFields } from "./pay-now-fields";
 import { defaultAccountId } from "@/components/treasury/account-field";
 import type { AccountOption } from "@/lib/treasury/labels";
 
 /** "سجل مصروف" — category, amount, date, paid or not. Nothing else required. */
-export function ExpenseForm({ today, initialCategory, accounts = [] }: { today: string; initialCategory?: ExpenseCategory; accounts?: AccountOption[] }) {
+export function ExpenseForm({
+  today,
+  initialCategory,
+  accounts = [],
+  categories = [],
+  departments = [],
+  canCreateCategory = false,
+}: {
+  today: string;
+  initialCategory?: ExpenseCategory;
+  accounts?: AccountOption[];
+  /** Phase 3: configurable categories, owning departments, inline category creation. */
+  categories?: { id: string; name: string; kind: string }[];
+  departments?: { id: string; name: string }[];
+  canCreateCategory?: boolean;
+}) {
+  const [categoryOptionId, setCategoryOptionId] = useState("");
+  const [newCategory, setNewCategory] = useState("");
+  const [departmentId, setDepartmentId] = useState("");
+  const [isCapital, setIsCapital] = useState(false);
+  const [attachmentId, setAttachmentId] = useState<string | null>(null);
   const [requestId] = useState(newRequestId);
   const [category, setCategory] = useState<ExpenseCategory | "">(initialCategory ?? "");
   const [amount, setAmount] = useState("");
@@ -53,6 +74,11 @@ export function ExpenseForm({ today, initialCategory, accounts = [] }: { today: 
       ...(payStatus === "FULL" || payStatus === "PARTIAL" ? { accountId } : {}),
       description,
       isFixed,
+      ...(categoryOptionId ? { categoryOptionId } : {}),
+      ...(newCategory.trim() ? { newCategory: newCategory.trim() } : {}),
+      ...(departmentId ? { departmentId } : {}),
+      isCapital,
+      ...(attachmentId ? { attachmentId } : {}),
     };
     const check = recordExpenseSchema.safeParse(payload);
     if (!check.success) {
@@ -128,6 +154,41 @@ export function ExpenseForm({ today, initialCategory, accounts = [] }: { today: 
           <span className="block text-xs text-graphite">بيظهر لوحده في تقرير الشهر. يوميات العمال متتسجلش هنا — بتتحسب من صفحة العمال.</span>
         </span>
       </label>
+      {categories.length > 0 && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="بند المصروف (تفصيلي)" htmlFor="categoryOptionId" optional hint="لتقارير الموازنة والتوزيع">
+            <select id="categoryOptionId" className="h-11 w-full rounded-xl border border-line bg-surface px-3" value={categoryOptionId} onChange={(e) => setCategoryOptionId(e.target.value)}>
+              <option value="">—</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>{c.name}</option>
+              ))}
+            </select>
+          </Field>
+          {canCreateCategory && !categoryOptionId && (
+            <Field label="أو بند جديد" htmlFor="newCategory" optional error={errors.newCategory}>
+              <Input id="newCategory" value={newCategory} maxLength={80} onChange={(e) => setNewCategory(e.target.value)} placeholder="مثال: صيانة مكابس" />
+            </Field>
+          )}
+        </div>
+      )}
+      {departments.length > 0 && (
+        <Field label="المصروف ده تبع" htmlFor="departmentId" error={errors.departmentId} hint="مصروف عام بيتوزع على الأقسام بطريقة واضحة من «ربحية الأقسام»">
+          <select id="departmentId" className="h-11 w-full rounded-xl border border-line bg-surface px-3" value={departmentId} onChange={(e) => setDepartmentId(e.target.value)}>
+            <option value="">مصروف عام (الشركة)</option>
+            {departments.map((d) => (
+              <option key={d.id} value={d.id}>{d.name}</option>
+            ))}
+          </select>
+        </Field>
+      )}
+      <label className="flex items-start gap-2 rounded-xl bg-well p-3 text-sm">
+        <input type="checkbox" checked={isCapital} onChange={(e) => setIsCapital(e.target.checked)} className="mt-1 size-4" data-testid="expense-is-capital" />
+        <span>
+          <span className="font-semibold">شراء معدات / أصول</span>
+          <span className="block text-xs text-graphite">بيتسجل ويتدفع عادي، بس مش بيتخصم من ربح الشهر لحد ما المحاسب يحدد طريقة الإهلاك.</span>
+        </span>
+      </label>
+      <AttachmentInput kind="EXPENSE_RECEIPT" label="صورة الفاتورة / الإيصال" onUploaded={setAttachmentId} />
       <Field label="وصف أو ملاحظات" htmlFor="description" optional>
         <Textarea id="description" value={description} onChange={(e) => setDescription(e.target.value)} className="min-h-20" placeholder="مثال: فاتورة كهرباء شهر نوفمبر" />
       </Field>

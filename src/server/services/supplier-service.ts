@@ -1,3 +1,4 @@
+import { supplierTotals } from "./supplier-account-service";
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import type { CostCategory, PaymentMethod } from "@/generated/prisma/enums";
 import { assertPermission } from "@/lib/auth/permissions";
@@ -9,7 +10,7 @@ import { centsToDecimalString, toCents } from "@/lib/money";
 import { normalizeDigits } from "@/lib/numbers";
 import { supplierInputSchema, type SupplierFormValues, type SupplierInput } from "@/lib/validations/finance";
 import { toFieldErrors } from "@/lib/validations/utils";
-import { paidByCostIds, supplierBalances } from "@/server/repositories/payable-repository";
+import { paidByCostIds } from "@/server/repositories/payable-repository";
 import type { Actor } from "./actor";
 import { AUDIT_ACTIONS, recordAudit } from "./audit-service";
 
@@ -116,14 +117,14 @@ export async function listSuppliers(db: DbClient, actor: Actor, options: { query
     take: SUPPLIERS_PAGE_SIZE,
     select: { id: true, name: true, phone: true },
   });
-  const balances = await supplierBalances(db, rows.map((r) => r.id));
+  const balances = await supplierTotals(db, rows.map((r) => r.id));
   const items: SupplierListItem[] = rows.map((r) => {
     const b = balances.get(r.id);
     return {
       ...r,
-      purchased: centsToDecimalString(b?.purchased ?? 0n),
+      purchased: centsToDecimalString(b?.obligations ?? 0n),
       paid: centsToDecimalString(b?.paid ?? 0n),
-      outstanding: centsToDecimalString(b?.outstanding ?? 0n),
+      outstanding: centsToDecimalString(b?.balance ?? 0n),
     };
   });
   return { items, total, page, pageCount };
@@ -256,6 +257,11 @@ export async function getSupplierDetails(db: DbClient, actor: Actor, supplierId:
     )
     .sort((a, b) => (a.paidAt < b.paidAt ? 1 : a.paidAt > b.paidAt ? -1 : 0));
 
+  // Phase 3: the header totals are the WHOLE supplier account (booked costs + inventory
+  // purchases, net of credits) — the same figures as the statement and every report.
+  void purchased;
+  void paidTotal;
+  const all = (await supplierTotals(db, [supplier.id])).get(supplier.id) ?? { obligations: 0n, paid: 0n, balance: 0n, credit: 0n };
   return {
     id: supplier.id,
     name: supplier.name,
@@ -264,9 +270,9 @@ export async function getSupplierDetails(db: DbClient, actor: Actor, supplierId:
     createdByName: supplier.createdBy.name,
     createdAt: supplier.createdAt,
     totals: {
-      purchased: centsToDecimalString(purchased),
-      paid: centsToDecimalString(paidTotal),
-      outstanding: centsToDecimalString(purchased - paidTotal),
+      purchased: centsToDecimalString(all.obligations),
+      paid: centsToDecimalString(all.paid),
+      outstanding: centsToDecimalString(all.balance),
     },
     purchases,
     payments,
