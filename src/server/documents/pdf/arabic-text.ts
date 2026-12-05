@@ -29,6 +29,15 @@ export function ltr(text: string): string {
   return `${LRI}${text}${PDI}`;
 }
 
+/**
+ * Isolates a value whose direction comes from its OWN first strong character
+ * (FSI … PDI): "6 Pass 80%" stays one left-to-right unit inside an Arabic line,
+ * an Arabic value stays right-to-left. Never drawn.
+ */
+export function isolate(text: string): string {
+  return `${String.fromCodePoint(0x2068)}${text}${PDI}`;
+}
+
 /** Splits one line (no newlines) into runs in left-to-right drawing order. */
 export function visualRuns(line: string, baseDirection: "rtl" | "ltr" = "rtl"): VisualRun[] {
   if (line === "") return [];

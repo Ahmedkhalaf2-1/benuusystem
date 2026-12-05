@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Benuuprint ERP — prove a backup restores.
 #
-#   deploy/restore-drill.sh <backup file (.dump or .dump.cms)>
+#   deploy/restore-drill.sh <backup file (.dump or .dump.cms)> [uploads archive (.uploads.tar.gz[.cms])]
 #
 # Restores the backup into a NEW scratch database (benuuprint_restore_<ts>),
 # checks it, prints row counts, then drops ONLY that scratch database.
@@ -89,4 +89,32 @@ SUMS="$(q "$SCRATCH" "SELECT (SELECT coalesce(sum(amount),0) FROM order_payments
 log "money check (valid customer payments / valid outgoing payments): $SUMS"
 
 [ "$STATUS" = 0 ] || { echo "row counts: restored backup has MORE rows than live — wrong database compared?" >&2; exit 1; }
+
+# 5. Design archive: every file the restored database references must be in the uploads archive.
+UPLOADS="${2:-}"
+if [ -n "$UPLOADS" ]; then
+  [ -r "$UPLOADS" ] || { echo "cannot read $UPLOADS" >&2; exit 1; }
+  if [ -r "$UPLOADS.sha256" ]; then
+    [ "$(sha256_of "$UPLOADS")" = "$(cut -d' ' -f1 "$UPLOADS.sha256")" ] || { echo "CHECKSUM MISMATCH: $UPLOADS" >&2; exit 1; }
+  fi
+  UTAR="$UPLOADS"
+  case "$UPLOADS" in
+    *.cms)
+      : "${BACKUP_PRIVATE_KEY:?BACKUP_PRIVATE_KEY is required for .cms archives}"
+      UTAR="$WORK/uploads.tar.gz"
+      openssl cms -decrypt -binary -inform DER -in "$UPLOADS" -inkey "$BACKUP_PRIVATE_KEY" -out "$UTAR"
+      ;;
+  esac
+  mkdir -p "$WORK/uploads"
+  tar -C "$WORK/uploads" -xzf "$UTAR"
+  MISSING=0
+  while IFS= read -r key; do
+    [ -z "$key" ] && continue
+    [ -f "$WORK/uploads/$key" ] || { echo "missing design file: $key" >&2; MISSING=$((MISSING + 1)); }
+  done < <(q "$SCRATCH" "SELECT DISTINCT storage_key FROM design_assets")
+  [ "$MISSING" = 0 ] || { echo "$MISSING design file(s) referenced by the database are not in the uploads archive" >&2; exit 1; }
+  log "design files ok ($(q "$SCRATCH" "SELECT count(DISTINCT storage_key) FROM design_assets") referenced, all present)"
+else
+  log "note: no uploads archive given — design files not checked"
+fi
 log "RESTORE DRILL PASSED for $(basename "$FILE")"

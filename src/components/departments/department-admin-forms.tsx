@@ -7,6 +7,7 @@ import { Field, FormMessage } from "@/components/forms/field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MEMBERSHIP_FLAGS } from "@/lib/departments/labels";
+import { isDepartmentKind, SERVICE_CONFIG, SERVICE_TYPES, servicesOf } from "@/lib/orders/services";
 import { cn } from "@/lib/utils";
 
 const err = (state: { fieldErrors?: Record<string, string[]> } | null, key: string) => state?.fieldErrors?.[key]?.[0];
@@ -60,13 +61,15 @@ export function DepartmentSettingsForm({ id, name, isActive }: { id: string; nam
   );
 }
 
-type Membership = { canViewWork: boolean; canViewMoney: boolean; canRecordProduction: boolean; canViewCollections: boolean; canViewSettlements: boolean } | null;
+type Membership = { canViewWork: boolean; canViewMoney: boolean; canRecordProduction: boolean; canViewCollections: boolean; canViewSettlements: boolean; workTypes?: string[] } | null;
 
 /**
  * Owner: one account's access to one department — three independent
  * switches. Saved with the account's id; the server re-checks everything.
  */
-export function DepartmentAccessRow({ userId, departmentId, name, active, membership }: { userId: string; departmentId: string; name: string; active: boolean; membership: Membership }) {
+export function DepartmentAccessRow({ userId, departmentId, name, active, membership, kind }: { userId: string; departmentId: string; name: string; active: boolean; membership: Membership; kind?: string | null }) {
+  // Work types offered: the department's own services (departments without an operational kind: all).
+  const services = isDepartmentKind(kind) ? servicesOf(kind) : SERVICE_TYPES.map((t) => SERVICE_CONFIG[t]);
   const [state, action, pending] = useActionState(setMembershipAction, null);
   const [revokeState, revoke, revoking] = useActionState(revokeMembershipAction, null);
   const values = membership ?? { canViewWork: true, canViewMoney: false, canRecordProduction: false, canViewCollections: false, canViewSettlements: false };
@@ -93,13 +96,26 @@ export function DepartmentAccessRow({ userId, departmentId, name, active, member
             </span>
           </label>
         ))}
+        <fieldset className="rounded-xl bg-surface px-3 py-2.5">
+          <legend className="sr-only">أنواع الشغل</legend>
+          <p className="text-sm font-semibold">أنواع الشغل اللي يشوفها</p>
+          <p className="mb-2 text-xs text-graphite">ولا واحد = كل شغل القسم. لو اخترت (مثلًا DTF بس) مش هيشوف غيره، ومش هيشوف أي فلوس للقسم.</p>
+          <div className="flex flex-wrap gap-x-4 gap-y-2">
+            {services.map((s) => (
+              <label key={s.key} className="flex items-center gap-2 text-sm">
+                <input type="checkbox" name="workTypes" value={s.key} defaultChecked={membership?.workTypes?.includes(s.key)} className="size-4" />
+                {s.label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <Button type="submit" size="sm" disabled={pending} className="h-10 rounded-xl">
             {pending && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
             {membership ? "حفظ" : "إدي دخول على القسم"}
           </Button>
         </div>
-        <FormMessage message={state?.message} />
+        <FormMessage message={state?.fieldErrors?.workTypes?.[0] ?? state?.message} />
       </form>
       {membership && (
         <form action={revoke} className="mt-2">

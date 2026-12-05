@@ -34,31 +34,42 @@ export type DepartmentGrant = {
   canViewSettlements: boolean;
   /** Owner: sees orders hidden from departments too. */
   includeHidden: boolean;
+  /**
+   * Work-type restriction (e.g. ["DTF"] for a DTF technician): only items
+   * whose serviceType is listed. Empty = every item of the department.
+   * A restricted grant never carries money or collections.
+   */
+  workTypes: string[];
 };
 
 /** Every department this actor may see, in display order. */
 export async function departmentGrants(db: DbClient, actor: Actor): Promise<DepartmentGrant[]> {
   if (isOwner(actor)) {
     const all = await db.department.findMany({ orderBy: [{ sortOrder: "asc" }, { name: "asc" }], select: { id: true, name: true, isActive: true } });
-    return all.map((d) => ({ departmentId: d.id, name: d.name, isActive: d.isActive, canViewMoney: true, canRecordProduction: true, canViewCollections: true, canViewSettlements: true, includeHidden: true }));
+    return all.map((d) => ({ departmentId: d.id, name: d.name, isActive: d.isActive, canViewMoney: true, canRecordProduction: true, canViewCollections: true, canViewSettlements: true, includeHidden: true, workTypes: [] }));
   }
   if (actor.role !== "STAFF" && actor.role !== "PARTNER") return [];
   const rows = await db.departmentMember.findMany({
     where: { userId: actor.id, canViewWork: true, department: { isActive: true }, user: { isActive: true } },
     orderBy: [{ department: { sortOrder: "asc" } }, { department: { name: "asc" } }],
-    select: { canViewMoney: true, canRecordProduction: true, canViewCollections: true, canViewSettlements: true, department: { select: { id: true, name: true, isActive: true } } },
+    select: { canViewMoney: true, canRecordProduction: true, canViewCollections: true, canViewSettlements: true, workTypes: true, department: { select: { id: true, name: true, isActive: true } } },
   });
-  return rows.map((r) => ({
-    departmentId: r.department.id,
-    name: r.department.name,
-    isActive: r.department.isActive,
-    canViewMoney: r.canViewMoney,
-    canRecordProduction: r.canRecordProduction,
-    // Collections show an outstanding balance, which reveals the work value: they need the money switch too.
-    canViewCollections: r.canViewCollections && r.canViewMoney,
-    canViewSettlements: r.canViewSettlements,
-    includeHidden: false,
-  }));
+  return rows.map((r) => {
+    const restricted = r.workTypes.length > 0;
+    return {
+      departmentId: r.department.id,
+      name: r.department.name,
+      isActive: r.department.isActive,
+      // Department money is the value of ALL its items: a work-type-restricted account never sees it.
+      canViewMoney: r.canViewMoney && !restricted,
+      canRecordProduction: r.canRecordProduction,
+      // Collections show an outstanding balance, which reveals the work value: they need the money switch too.
+      canViewCollections: r.canViewCollections && r.canViewMoney && !restricted,
+      canViewSettlements: r.canViewSettlements,
+      includeHidden: false,
+      workTypes: r.workTypes,
+    };
+  });
 }
 
 /** Whether the actor reaches any department (navigation). */
@@ -93,14 +104,24 @@ function visibleOrder(includeHidden: boolean): Prisma.OrderWhereInput {
   return includeHidden ? { archivedAt: null } : { archivedAt: null, hiddenFromDepartments: false };
 }
 
+/** The items of a department a grant reaches: the department's, limited to its work types when restricted. */
+export function grantItemFilter(departmentId: string, workTypes: readonly string[] = []): Prisma.OrderGroupWhereInput {
+  return workTypes.length > 0 ? { departmentId, serviceType: { in: [...workTypes] } } : { departmentId };
+}
+
+/** Whether one item is within a grant (department + work types). */
+export function itemInGrant(item: { departmentId: string | null; serviceType?: string | null }, grant: { departmentId: string; workTypes: readonly string[] }): boolean {
+  return item.departmentId === grant.departmentId && (grant.workTypes.length === 0 || (item.serviceType != null && grant.workTypes.includes(item.serviceType)));
+}
+
 /** The department's items that department views may show. */
-export function departmentItemWhere(departmentId: string, includeHidden = false): Prisma.OrderGroupWhereInput {
-  return { departmentId, order: visibleOrder(includeHidden) };
+export function departmentItemWhere(departmentId: string, includeHidden = false, workTypes: readonly string[] = []): Prisma.OrderGroupWhereInput {
+  return { ...grantItemFilter(departmentId, workTypes), order: visibleOrder(includeHidden) };
 }
 
 /** Orders that have at least one item of the department (for counts and lists). */
-export function departmentOrderWhere(departmentId: string, includeHidden = false): Prisma.OrderWhereInput {
-  return { ...visibleOrder(includeHidden), groups: { some: { departmentId } } };
+export function departmentOrderWhere(departmentId: string, includeHidden = false, workTypes: readonly string[] = []): Prisma.OrderWhereInput {
+  return { ...visibleOrder(includeHidden), groups: { some: grantItemFilter(departmentId, workTypes) } };
 }
 
 /** Orders where the department has priced work: its own items or an owner split share (money views). */

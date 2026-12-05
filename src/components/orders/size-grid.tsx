@@ -19,7 +19,10 @@ export function SizeGrid({
   error,
   idPrefix,
   onChange,
+  presets = COMMON_SIZES,
 }: {
+  /** Quick-pick sizes (default: the common garment sizes; the order form passes the configured SIZE options). */
+  presets?: readonly string[];
   sizes: SizeDraft[];
   target: number | null;
   unitLabel: string;
@@ -30,13 +33,13 @@ export function SizeGrid({
   const [adding, setAdding] = useState(false);
   const [custom, setCustom] = useState("");
   const value = (label: string) => sizes.find((s) => s.label === label)?.quantity ?? "";
-  const customLabels = sizes.map((s) => s.label).filter((l) => !(COMMON_SIZES as readonly string[]).includes(l));
-  const labels = [...COMMON_SIZES, ...customLabels];
+  const customLabels = sizes.map((s) => s.label).filter((l) => !presets.includes(l));
+  const labels = [...presets, ...customLabels];
   const sum = sizes.reduce((acc, s) => acc + (parseWholeNumber(s.quantity) ?? 0), 0);
 
   function setQty(label: string, quantity: string) {
     const rest = sizes.filter((s) => s.label !== label);
-    const isCustom = !(COMMON_SIZES as readonly string[]).includes(label);
+    const isCustom = !presets.includes(label);
     // Common sizes left empty disappear; custom sizes stay until removed.
     onChange(quantity.trim() === "" && !isCustom ? rest : [...rest, { label, quantity }].sort((a, b) => labels.indexOf(a.label) - labels.indexOf(b.label)));
   }

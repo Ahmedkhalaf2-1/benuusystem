@@ -52,3 +52,6 @@ next-env.d.ts
 /approved-reference.png
 # Playwright CLI output (may contain credentials)
 .playwright-cli/
+
+# design archive uploads (local development)
+/storage/

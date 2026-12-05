@@ -61,6 +61,8 @@ export const recordStageSchema = z.object({
   ...base,
   /** Items with designs: which design this work was for (its operation must match). */
   designId: z.uuid().optional(),
+  /** Multi-department items with placements: which placement this work was for. */
+  placementId: z.uuid().optional(),
   operation: z
     .enum(PRINT_OPERATIONS as [string, ...string[]], { error: "اختار مرحلة الشغل" })
     .transform((o) => o as (typeof PRINT_OPERATIONS)[number]),

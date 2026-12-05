@@ -14,6 +14,8 @@ import { formatMoneyString } from "@/lib/money";
 import { formatNumber } from "@/lib/numbers";
 import { formatOrderNumber, OPERATION_LABELS, placementsText, UNIT_LABELS } from "@/lib/orders/labels";
 import { getDepartmentOrder } from "@/server/services/department-service";
+import { getDepartmentOperations } from "@/server/services/production-flow-service";
+import { ItemOperationsCard } from "@/components/production/order-operations";
 import { orNotFound } from "../../../load";
 
 export const metadata: Metadata = { title: "شغل القسم في الأوردر" };
@@ -30,6 +32,7 @@ export default async function DepartmentOrderPage(props: PageProps<"/departments
   const { id, orderId } = await props.params;
   const { saved } = await props.searchParams;
   const view = await orNotFound(() => getDepartmentOrder(prisma, user, id, orderId));
+  const ops = await orNotFound(() => getDepartmentOperations(prisma, user, id, orderId));
   const { order, department } = view;
   const base = `/departments/${department.departmentId}`;
   const u = UNIT_LABELS[order.unit];
@@ -111,6 +114,38 @@ export default async function DepartmentOrderPage(props: PageProps<"/departments
                   {item.sizes.map((s) => `${s.label} ${formatNumber(s.quantity)}`).join(" · ")}
                 </p>
               )}
+              {item.specs.length > 0 && (
+                <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-xl bg-surface p-2.5 text-sm" data-testid="department-item-specs">
+                  {item.specs.map((l) => (
+                    <div key={l.label} className="contents">
+                      <dt className="text-graphite">{l.label}</dt>
+                      <dd className="font-medium"><bdi>{l.value}</bdi></dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+              {item.placements.length > 0 && (
+                <p className="mt-2 text-sm">
+                  <span className="text-graphite">الأماكن: </span>
+                  {item.placements.map((p) => (p.quantity && p.quantity < item.quantity ? `${p.label} (${p.quantity})` : p.label)).join("، ")}
+                </p>
+              )}
+              {item.designFiles.length > 0 && (
+                <ul className="mt-2 flex flex-wrap gap-2">
+                  {item.designFiles.map((d) => (
+                    <li key={d.id}>
+                      <a href={d.url} target="_blank" rel="noopener" title={d.title} className="block size-16 overflow-hidden rounded-xl border border-line bg-surface">
+                        {d.mimeType.startsWith("image/") ? (
+                          // eslint-disable-next-line @next/next/no-img-element -- private, authorized file route
+                          <img src={d.url} alt={d.title} loading="lazy" className="size-full object-cover" />
+                        ) : (
+                          <span className="flex size-full items-center justify-center text-xs font-semibold text-graphite">PDF</span>
+                        )}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              )}
               {item.notes && <p className="mt-2 rounded-xl bg-surface p-2.5 text-sm">{item.notes}</p>}
               {item.value !== undefined && (
                 <p className="mt-2 flex items-baseline justify-between text-sm">
@@ -160,7 +195,20 @@ export default async function DepartmentOrderPage(props: PageProps<"/departments
           </dl>
           {view.money.allocations && view.money.allocations.length > 0 && (
             <ul className="mt-3 divide-y divide-hairline text-sm">
-              {view.money.allocations.map((a, i) => (
+              {ops.items.some((it) => it.workflow || it.matrix.length > 0 || it.materials.length > 0 || it.dependents.length > 0 || it.dependency) && (
+        <section className="space-y-3" aria-label="مراحل الشغل">
+          {ops.items.map((it) => (
+            <ItemOperationsCard
+              key={it.id}
+              orderId={order.id}
+              item={it}
+              departmentId={department.departmentId}
+              can={{ stages: ops.canRecord, consume: ops.canRecord, handover: ops.canRecord, shortage: false }}
+            />
+          ))}
+        </section>
+      )}
+      {view.money.allocations.map((a, i) => (
                 <li key={`${a.paidAt}-${i}`} className="flex items-baseline justify-between py-2">
                   <span className="text-graphite">
                     {formatDateAr(a.paidAt)}

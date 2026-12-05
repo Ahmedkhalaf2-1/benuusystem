@@ -280,11 +280,14 @@ describe.skipIf(!hasTestDatabase)("work kinds, costs, suppliers & overdue alerts
     let ws = (await getCostWorkspace(db, owner, orderId))!;
     await closeOrderCosts(db, owner, { orderId, expectedVersion: ws.order.costVersion, confirmZero: true });
     const d = (await getOrderDetails(db, owner, orderId))!;
-    await updateOrder(db, owner, {
-      orderId, customer: { mode: "existing", id: d.customerId }, title: d.title, productType: d.productType, pricing: "items", unit: d.unit,
-      receivedDate: d.receivedDate, deliveryDate: d.deliveryDate, status: "NEW",
+    const edit = {
+      orderId, customer: { mode: "existing" as const, id: d.customerId }, title: d.title, productType: d.productType, pricing: "items" as const, unit: d.unit,
+      receivedDate: d.receivedDate, deliveryDate: d.deliveryDate, status: "NEW" as const,
       groups: [{ ...dtf("WHITE_80", { quantity: "12" }), id: d.groups[0]!.id, departmentId: d.groups[0]!.department!.id }],
-    });
+    };
+    // Phase 2: a closed-cost order is an accounting lock — the owner must confirm reopening it.
+    await expect(updateOrder(db, owner, edit)).rejects.toMatchObject({ fieldErrors: { acknowledgeClosedCosts: [expect.any(String)] } });
+    await updateOrder(db, owner, { ...edit, acknowledgeClosedCosts: true });
     ws = (await getCostWorkspace(db, owner, orderId))!;
     expect(ws.order.costStatus).toBe("NEEDS_REVIEW");
     expect((await listCostAlerts(db, owner)).items.map((x) => x.costStatus)).toEqual(["NEEDS_REVIEW"]);

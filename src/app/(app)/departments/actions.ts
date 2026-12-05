@@ -73,6 +73,7 @@ export async function setMembershipAction(_prev: ActionResult | null, formData: 
       canRecordProduction: formData.get("canRecordProduction") === "on",
       canViewCollections: formData.get("canViewCollections") === "on",
       canViewSettlements: formData.get("canViewSettlements") === "on",
+      workTypes: formData.getAll("workTypes").map(String),
     }),
   );
   if (failure) return failure;

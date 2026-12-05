@@ -12,6 +12,7 @@ import { Flash } from "@/components/flash";
 import { UserAvatar } from "@/components/layout/user-avatar";
 import { BackLink } from "@/components/page-header";
 import { ResetPasswordForm } from "@/components/users/account-forms";
+import { RoleTemplateForm } from "@/components/users/role-template-form";
 import { AccountStatusForm, PermissionEditor, RevokeSessionsForm } from "@/components/users/permission-editor";
 import { requirePermission } from "@/lib/auth/current-user";
 import { prisma } from "@/lib/db/prisma";
@@ -97,6 +98,7 @@ export default async function UserAccessPage(props: PageProps<"/users/[id]">) {
                     name={d.name}
                     active={d.isActive}
                     membership={departments.memberships.find((m) => m.departmentId === d.id) ?? null}
+                    kind={d.kind}
                   />
                 ))}
               </ul>
@@ -146,6 +148,7 @@ export default async function UserAccessPage(props: PageProps<"/users/[id]">) {
               في صلاحيات متسجلة على الحساب ومش شغالة (ناقصها صلاحية تانية أو للمدير بس): <span dir="ltr">{account.ignoredPermissions.join(", ")}</span>. لما تحفظ هتتشال.
             </p>
           )}
+          <RoleTemplateForm userId={account.id} role={account.role} current={account.roleTemplate} version={account.version} />
           {!partner && <PermissionEditor userId={account.id} initial={account.permissions} version={account.version} />}
 
           {!partner && <section className="rounded-2xl border border-line bg-surface p-4" aria-labelledby="orders-access-heading">

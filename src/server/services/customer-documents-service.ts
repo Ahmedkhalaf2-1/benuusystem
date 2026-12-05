@@ -1,3 +1,5 @@
+import { isItemSpecs, SERVICE_CONFIG, specLines } from "@/lib/orders/services";
+import { SALE_UNIT_LABELS } from "@/lib/orders/work-kinds";
 import type { OrderStatus, PaymentMethod, PrintOperation, QuantityUnit } from "@/generated/prisma/enums";
 import { itemLineCents, itemWorkSummary } from "@/lib/orders/work-kinds";
 import { assertPermission } from "@/lib/auth/permissions";
@@ -57,6 +59,8 @@ export type InvoiceData = {
     unit: QuantityUnit;
     deliveryDate: string;
     payments: (DocOrder["payments"][number] & { method: PaymentMethod })[];
+    /** «كود الأوردر» (null = shown by number). */
+    code: string | null;
   };
   customer: { name: string; phone: string | null };
   /** "PER_ITEM": each item has a unit price and line total; "ORDER_TOTAL": one agreed total (older orders). */
@@ -72,6 +76,9 @@ export type InvoiceData = {
     lineTotal: bigint | null;
     /** Customer-facing design lines: "AUC Logo — DTF — الصدر، الظهر" (no workload figures). */
     designs: { label: string; operation: PrintOperation; placements: string; quantity: number }[];
+    /** Multi-department items: department, service and its specifications, placements, unit. */
+    department: string | null;
+    service: { label: string; specs: { label: string; value: string }[]; placements: string[]; unitLabel: string | null } | null;
   }[];
   balance: ReturnType<typeof orderBalance>;
   voidedPayments: number;
@@ -113,8 +120,14 @@ export async function getOrderInvoiceData(db: DbClient, actor: Actor, orderId: s
           operations: { select: { operation: true } },
           sizes: { orderBy: { position: "asc" }, select: { label: true, quantity: true } },
           designs: { orderBy: { position: "asc" }, select: { position: true, name: true, operation: true, placements: true, customPlacements: true, quantity: true } },
+          serviceType: true,
+          specs: true,
+          department: { select: { name: true } },
+          placements: { orderBy: { position: "asc" }, select: { label: true, quantity: true } },
+          dependsOn: { select: { id: true } },
         },
       },
+      code: true,
       deliveries: {
         select: {
           id: true,
@@ -146,6 +159,7 @@ export async function getOrderInvoiceData(db: DbClient, actor: Actor, orderId: s
     receivedDate: dateToString(o.receivedDate),
     deliveryDate: dateToString(o.deliveryDate),
     payments,
+    code: o.code,
   };
   return {
     generatedAt: new Date(),
@@ -166,14 +180,25 @@ export async function getOrderInvoiceData(db: DbClient, actor: Actor, orderId: s
         unitPrice,
         lineTotal: itemLineCents({ quantity: g.quantity, unitPriceCents: unitPrice, pricingBasis: g.pricingBasis, billableLengthMm: g.billableLengthMm, measuredQuantity: g.measuredQuantity }),
         designs: g.designs.map((d) => ({ label: designLabel(d.position, d.name), operation: d.operation, placements: placementsText(d.placements, d.customPlacements), quantity: d.quantity })),
+        department: g.department?.name ?? null,
+        service: isItemSpecs(g.specs)
+          ? {
+              label: SERVICE_CONFIG[g.specs.service].label,
+              specs: specLines(g.specs),
+              placements: g.placements.map((p) => (p.quantity && p.quantity < g.quantity ? `${p.label} (${p.quantity})` : p.label)),
+              unitLabel: g.saleUnit ? (SALE_UNIT_LABELS[g.saleUnit] ?? null) : null,
+            }
+          : null,
       };
     }),
     balance: orderBalance(order),
     voidedPayments: o.payments.length - payments.length,
     deliveries: buildDeliveryHistory(
-      o.groups.map((g) => ({ id: g.id, position: g.position, quantity: g.quantity, label: itemLabel(g.position, g.name) })),
+      // Physical pieces only: a decoration item linked to a manufacturing item works
+      // on the SAME garments (they're delivered with that item), so it isn't counted again.
+      o.groups.filter((g) => !g.dependsOn).map((g) => ({ id: g.id, position: g.position, quantity: g.quantity, label: itemLabel(g.position, g.name) })),
       o.deliveries
-        .filter((d) => d.voidedAt === null)
+        .filter((d) => d.voidedAt === null && !o.groups.some((g) => g.id === d.orderGroup.id && g.dependsOn))
         .map((d) => ({
           id: d.id,
           groupId: d.orderGroup.id,

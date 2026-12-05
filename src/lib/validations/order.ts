@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { PrintOperation } from "@/generated/prisma/enums";
 import { MAX_CENTS, parseMoney, type Cents } from "@/lib/money";
 import { isValidDateString, todayDateString } from "@/lib/dates";
-import { parseWholeNumber } from "@/lib/numbers";
+import { normalizeDigits, parseWholeNumber } from "@/lib/numbers";
 import { MAX_SIZES_PER_GROUP, normalizeSizeLabel } from "@/lib/orders/sizes";
 import { checkLinear, isFractionalUnit, isWorkKind, linearLineCents, metersToMm, OTHER_VARIANT, SALE_UNITS, WORK_KIND_CONFIG, type LinearCheck, type WorkKind } from "@/lib/orders/work-kinds";
 import { formatQuantity, parseQuantity, usageTotalCents } from "@/lib/finance/usage";
@@ -15,6 +15,7 @@ import {
   QUANTITY_UNITS,
 } from "@/lib/orders/labels";
 import { customerNameSchema, phoneSchema } from "./customer";
+import { isServiceType, SERVICE_CONFIG, type ServiceConfig, type ServiceType } from "@/lib/orders/services";
 
 /** Shared by the order form (client, for instant errors) and the server. */
 
@@ -160,7 +161,35 @@ const designSchema = z.object({
   notes: optionalText(500),
 });
 
-const groupSchema = z.object({
+/** One placement of a service item: a PLACEMENT option + optional pieces (empty = every piece). */
+const placementSchema = z.object({
+  optionId: z.uuid("اختار مكان الشغل"),
+  quantity: z.union([z.string(), z.number()]).optional(),
+  notes: optionalText(300),
+});
+
+/**
+ * Paper printing: the inventory material (product) the item is printed on, and
+ * — when stock doesn't cover the billed meters — the supplier and price per
+ * unit to buy the shortfall (a purchase request, not a payable until received).
+ */
+const paperMaterialSchema = z.object({
+  productId: z.uuid("اختار خامة الورق من المخزن"),
+  supplier: z
+    .discriminatedUnion("mode", [
+      z.object({ mode: z.literal("existing"), id: z.uuid("اختار المورد") }),
+      z.object({ mode: z.literal("new"), name: z.string().trim().min(1, "اكتب اسم المورد").max(120), phone: z.string().trim().max(30).optional().default("") }),
+    ])
+    .optional(),
+  unitCost: z.string().optional().transform((v) => (v && v.trim() ? v.trim() : undefined)),
+});
+
+/** «المواصفات»: field key → option id(s), number or text (checked against the service config). */
+const specInputSchema = z
+  .record(z.string().max(40), z.union([z.string().max(300), z.number(), z.array(z.string().max(80)).max(30)]))
+  .default({});
+
+const groupObject = z.object({
   /** Existing group id when editing — kept so records pointing at the group stay valid. */
   id: z.uuid().optional(),
   /** Ignored (taken from the order) when there is only one group. */
@@ -210,7 +239,52 @@ const groupSchema = z.object({
     .array(designSchema)
     .max(MAX_DESIGNS_PER_ITEM, `أقصى عدد رسومات للبند ${MAX_DESIGNS_PER_ITEM}`)
     .default([]),
+  // ── Multi-department invoice items (src/lib/orders/services.ts) ──
+  /** «نوع الخدمة». Present = a service item (department + dynamic specifications). */
+  serviceType: z.string().max(40).optional().transform((v) => (v ? v : undefined)),
+  spec: specInputSchema,
+  placements: z.array(placementSchema).max(20, "أقصى 20 مكان").default([]),
+  /** Design archive files used by this item. */
+  designAssetIds: z
+    .array(z.uuid())
+    .max(20, "أقصى 20 تصميم للبند")
+    .default([])
+    .transform((list) => [...new Set(list)]),
+  /** Point of sale: the product record sold. */
+  productPresetId: z.uuid("اختار المنتج").optional(),
+  paperMaterial: paperMaterialSchema.optional(),
+  /**
+   * A stable key the form gives each UNSAVED item (never its position), so
+   * other items of the same submission can reference it.
+   */
+  clientKey: z.string().trim().max(60).regex(/^[A-Za-z0-9_-]+$/).optional().transform((v) => (v ? v : undefined)),
+  /**
+   * Decoration items: the manufacturing item of the SAME order whose garments
+   * this item works on — its database id (saved item) or its clientKey
+   * (unsaved item). Empty = customer-supplied / independent garments. Never
+   * a position: removing or reordering items can't silently relink it.
+   */
+  appliesTo: z.string().trim().max(60).optional().transform((v) => (v ? v : undefined)),
 });
+
+/** A service item takes its pricing rules (linear meter / measured) from its configured work kind, never from the browser. */
+const groupSchema = groupObject.transform((g) => {
+  if (!g.serviceType) return g;
+  const cfg = isServiceType(g.serviceType) ? SERVICE_CONFIG[g.serviceType] : null;
+  return { ...g, workKind: cfg?.workKind, variant: undefined, variantText: undefined, threadColor: undefined, plain: false, operations: [] as PrintOperation[] };
+});
+
+export const MAX_ORDER_CODE = 40;
+/** «كود الأوردر»: letters, digits and - _ / . (stored upper-case). */
+export function normalizeOrderCode(value: string): string {
+  return normalizeDigits(value).trim().replace(/\s+/g, "-").toUpperCase();
+}
+const orderCodeSchema = z
+  .string()
+  .max(60, "الكود طويل جدًا")
+  .optional()
+  .transform((v) => (v && v.trim() ? normalizeOrderCode(v) : undefined))
+  .refine((v) => v === undefined || (v.length <= MAX_ORDER_CODE && /^[\p{L}\p{N}\-_/.]+$/u.test(v)), "الكود حروف وأرقام بس (ومسموح - _ / .)");
 
 /** Fields shared by "new order" and "edit order". */
 const orderCoreShape = {
@@ -241,6 +315,14 @@ const orderCoreShape = {
   receivedDate: dateStringSchema("اختار تاريخ استلام الأوردر"),
   deliveryDate: dateStringSchema("اختار موعد التسليم"),
   notes: optionalText(2000),
+  /** «كود الأوردر» (optional, unique). */
+  code: orderCodeSchema,
+  /** Order-level attachments (design archive files). */
+  attachmentIds: z
+    .array(z.uuid())
+    .max(20, "أقصى 20 مرفق")
+    .default([])
+    .transform((list) => [...new Set(list)]),
 };
 
 type CoreParsed = {
@@ -348,15 +430,23 @@ function checkOrderRules(data: CoreParsed, ctx: z.RefinementCtx) {
 
   const multiple = data.groups.length > 1;
   const perItem = data.pricing === "items";
+  const keys = data.groups.map((g) => g.clientKey).filter(Boolean);
+  if (new Set(keys).size !== keys.length) ctx.addIssue({ code: "custom", path: ["groups"], message: "في بندين بنفس المفتاح — افتح الصفحة من جديد" });
   let sum = 0;
   let allQuantities = true;
   data.groups.forEach((group, index) => {
     const qtyForDesigns = groupQuantity(data, group);
     const kind = kindOf(group);
-    if (group.workKind && !kind) {
+    if (group.serviceType) {
+      checkServiceItem(group, index, data, ctx);
+    } else if (group.workKind && !kind) {
       ctx.addIssue({ code: "custom", path: ["groups", index, "workKind"], message: "نوع الشغل مش معروف" });
     }
-    if (kind) {
+    if (group.serviceType) {
+      // checked by checkServiceItem
+    } else if (group.placements.length > 0 || group.designAssetIds.length > 0 || group.paperMaterial || group.productPresetId || group.appliesTo || Object.keys(group.spec).length > 0) {
+      ctx.addIssue({ code: "custom", path: ["groups", index, "serviceType"], message: "اختار القسم ونوع الخدمة للبند ده" });
+    } else if (kind) {
       checkWorkKind(kind, group, index, data, ctx);
     } else if (group.designs.length > 0) {
       if (group.plain)
@@ -430,7 +520,7 @@ function checkOrderRules(data: CoreParsed, ctx: z.RefinementCtx) {
       });
     }
     if (perItem) {
-      if (!group.name)
+      if (!group.name && !group.serviceType)
         ctx.addIssue({
           code: "custom",
           path: ["groups", index, "name"],
@@ -454,6 +544,7 @@ function checkOrderRules(data: CoreParsed, ctx: z.RefinementCtx) {
 
   if (data.sizesEnabled) {
     data.groups.forEach((group, index) => {
+      if (group.serviceType) return; // service items: their own size rule (checkServiceItem)
       if (kindOf(group)) return; // work-kind items have no size breakdown
       const groupQty = groupQuantity(data, group);
       const seen = new Set<string>();
@@ -550,6 +641,125 @@ function checkWorkKind(kind: WorkKind, group: GroupIn, index: number, data: Core
   }
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Placement pieces → number; undefined when empty (every piece), null when invalid. */
+function placementQuantityOf(raw: string | number | undefined): number | null | undefined {
+  if (raw === undefined || String(raw).trim() === "") return undefined;
+  const n = parseWholeNumber(raw);
+  return n === null || n <= 0 ? null : n;
+}
+
+/** Price per unit of a paper shortfall purchase → piasters (null when invalid). */
+function unitCostOf(raw: string | undefined): Cents | null {
+  const cents = parseMoney((raw ?? "").trim());
+  return cents === null || cents <= 0n || cents > MAX_CENTS ? null : cents;
+}
+
+/**
+ * Structural rules of a multi-department service item, all from
+ * SERVICE_CONFIG (shared by the form and the server). Whether option ids
+ * exist, are active, belong to the right category / parent, and whether
+ * products, suppliers and designs exist is checked by the server against the
+ * database (src/server/services/order-items-service.ts).
+ */
+function checkServiceItem(group: GroupIn, index: number, data: CoreParsed, ctx: z.RefinementCtx) {
+  const at = (field: string, message: string) => ctx.addIssue({ code: "custom", path: ["groups", index, field], message });
+  if (!isServiceType(group.serviceType)) return at("serviceType", "اختار نوع الخدمة");
+  const cfg: ServiceConfig = SERVICE_CONFIG[group.serviceType as ServiceType];
+  if (data.pricing !== "items") at("unitPrice", "بنود الأقسام بتتسعّر بالبند");
+  if (group.designs.length > 0) at("designs", "استخدم أرشيف التصميمات للبند ده");
+
+  const known = new Set(cfg.fields.map((f) => f.key));
+  for (const key of Object.keys(group.spec)) if (!known.has(key)) at(`spec.${key}`, "خانة مش معروفة للخدمة دي");
+  for (const field of cfg.fields) {
+    const raw = group.spec[field.key];
+    const path = `spec.${field.key}`;
+    const empty = raw === undefined || raw === "" || (Array.isArray(raw) && raw.length === 0);
+    if (empty) {
+      if (field.required) at(path, field.type === "text" || field.type === "number" ? `اكتب ${field.label}` : `اختار ${field.label}`);
+      continue;
+    }
+    if (field.type === "option") {
+      if (typeof raw !== "string" || !UUID_RE.test(raw)) at(path, `اختار ${field.label}`);
+    } else if (field.type === "options") {
+      const list = Array.isArray(raw) ? raw : [raw];
+      if (list.some((v) => typeof v !== "string" || !UUID_RE.test(v))) at(path, `اختار ${field.label}`);
+      else if (new Set(list).size !== list.length) at(path, "في اختيار متكرر");
+      else if (field.max && list.length > field.max) at(path, `أقصى ${field.max}`);
+    } else if (field.type === "number") {
+      const n = parseWholeNumber(Array.isArray(raw) ? undefined : raw);
+      if (n === null || n < field.min || n > field.max) at(path, `${field.label} من ${field.min} لـ ${field.max}`);
+    } else if (typeof raw !== "string" || raw.trim().length > field.max) {
+      at(path, "النص طويل جدًا");
+    }
+  }
+
+  const qty = groupQuantity(data, group);
+  if (!cfg.placements && group.placements.length > 0) at("placements", "مكان الشغل مش بيتحدد للنوع ده");
+  const seenPlacement = new Set<string>();
+  group.placements.forEach((p, i) => {
+    if (seenPlacement.has(p.optionId)) at(`placements.${i}.optionId`, "المكان ده متكرر");
+    seenPlacement.add(p.optionId);
+    const q = placementQuantityOf(p.quantity);
+    if (q === null) at(`placements.${i}.quantity`, "اكتب عدد القطع");
+    else if (q !== undefined && qty !== null && q > qty) at(`placements.${i}.quantity`, `أكتر من كمية البند (${qty})`);
+  });
+
+  if (!cfg.sizes && group.sizes.length > 0) at("sizes", "النوع ده من غير مقاسات");
+  if (cfg.sizes && group.sizes.length > 0) {
+    const seen = new Set<string>();
+    for (const size of group.sizes) {
+      if (seen.has(size.label)) return at("sizes", `المقاس ${size.label} متكرر`);
+      seen.add(size.label);
+    }
+    const sum = group.sizes.reduce((s, x) => s + x.quantity, 0);
+    if (qty !== null && qty > 0 && sum !== qty) at("sizes", sum < qty ? `لسه ${qty - sum} قطعة محتاجة توزيع على المقاسات` : `المقاسات زيادة ${sum - qty} قطعة عن كمية البند`);
+  }
+
+  if (!cfg.designs && group.designAssetIds.length > 0) at("designAssetIds", "النوع ده من غير تصميمات");
+  if (group.saleUnit && !cfg.units.includes(group.saleUnit)) at("saleUnit", "اختار الوحدة");
+  if (cfg.productRef && !group.productPresetId) at("productPresetId", "اختار المنتج");
+  if (!cfg.productRef && group.productPresetId) at("productPresetId", "النوع ده مش منتج جاهز");
+  if (cfg.materialName) {
+    if (!group.name) at("name", "اكتب اسم الخامة");
+  }
+  if (cfg.pricing === "MEASURED") {
+    if (!group.saleUnit) at("saleUnit", "اختار الوحدة");
+    else if (isFractionalUnit(group.saleUnit) && measuredOf(group) === null) at("quantity", "اكتب الكمية (لحد 3 أرقام عشرية، مثال: 2.75)");
+  }
+  if (cfg.pricing === "LINEAR_METER") {
+    const linear = linearOf(group, qty);
+    if (linear && !linear.ok) at(LINEAR_FIELD[linear.field] ?? linear.field, linear.message);
+  }
+  if (cfg.material) {
+    if (!group.paperMaterial) at("paperMaterial.productId", "اختار خامة الورق من المخزن");
+    else if (group.paperMaterial.unitCost !== undefined && unitCostOf(group.paperMaterial.unitCost) === null) at("paperMaterial.unitCost", "اكتب سعر المتر بالأرقام");
+  } else if (group.paperMaterial) {
+    at("paperMaterial.productId", "الخامة بتتحدد لورق الطباعة بس");
+  }
+  if (group.appliesTo !== undefined) {
+    if (!cfg.placements) at("appliesTo", "الربط بقطع بند تصنيع للتطريز والطباعة بس");
+    else {
+      const src = data.groups.find((x) => x !== group && ((x.id && x.id === group.appliesTo) || (x.clientKey && x.clientKey === group.appliesTo)));
+      // A removed / unknown target is an error to resolve — never relinked to another item.
+      if (!src) at("appliesTo", "بند التصنيع المربوط مش موجود في الأوردر — اختار بند تصنيع أو «قطع العميل»");
+      else if (src.serviceType !== "GARMENT") at("appliesTo", "الربط بيكون ببند تصنيع بس");
+      else {
+        const srcQty = groupQuantity(data, src);
+        if (qty !== null && srcQty !== null && qty > srcQty) at("quantity", `أكتر من قطع بند التصنيع (${srcQty})`);
+        if (group.sizes.length > 0) {
+          for (const size of group.sizes) {
+            const from = src.sizes.find((x) => x.label === size.label);
+            if (!from) at("sizes", `المقاس ${size.label} مش في بند التصنيع`);
+            else if (size.quantity > from.quantity) at("sizes", `المقاس ${size.label} أكتر من بند التصنيع (${from.quantity})`);
+          }
+        }
+      }
+    }
+  }
+}
+
 /**
  * Normalizes items (quantities filled in, material defaults to the order's)
  * and computes the authoritative order quantity and total. With item pricing
@@ -574,14 +784,15 @@ function normalizeOrder(data: CoreParsed) {
     const kind = kindOf(group);
     const linear = linearOf(group, quantity);
     const measured = measuredOf(group);
-    const productionOp = kind ? (WORK_KIND_CONFIG[kind].production?.(group.variant ?? null) ?? null) : null;
+    const service = isServiceType(group.serviceType) ? SERVICE_CONFIG[group.serviceType] : null;
+    const productionOp = service ? service.operation : kind ? (WORK_KIND_CONFIG[kind].production?.(group.variant ?? null) ?? null) : null;
     // With designs, the item's required operations are exactly its designs' operations.
     const operations =
       designs.length > 0
         ? PRINT_OPERATIONS.filter((op) =>
             designs.some((d) => d.operation === op),
           )
-        : kind
+        : service || kind
           ? productionOp
             ? [productionOp]
             : []
@@ -596,12 +807,13 @@ function normalizeOrder(data: CoreParsed) {
       designs,
       notes: group.notes,
       // Sizes switched off → no breakdown is stored, whatever the form still holds.
-      sizes: data.sizesEnabled && !kind ? group.sizes : [],
+      // Service items: their own optional breakdown (when the service has sizes).
+      sizes: service ? (service.sizes ? group.sizes : []) : data.sizesEnabled && !kind ? group.sizes : [],
       workKind: kind,
       variant: kind ? (group.variant ?? null) : null,
       variantText: kind ? (group.variantText ?? null) : null,
-      threadColor: kind && WORK_KIND_CONFIG[kind].threadColor ? (group.threadColor ?? null) : null,
-      saleUnit: kind && WORK_KIND_CONFIG[kind].materialName ? (group.saleUnit ?? null) : null,
+      threadColor: !service && kind && WORK_KIND_CONFIG[kind].threadColor ? (group.threadColor ?? null) : null,
+      saleUnit: service ? (group.saleUnit ?? service.units[0]!) : kind && WORK_KIND_CONFIG[kind].materialName ? (group.saleUnit ?? null) : null,
       pricingBasis: (linear ? "LINEAR_METER" : measured ? "MEASURED" : "UNIT") as "LINEAR_METER" | "UNIT" | "MEASURED",
       measuredQuantity: measured ? formatQuantity(measured) : null,
       linear: linear && linear.ok
@@ -614,8 +826,22 @@ function normalizeOrder(data: CoreParsed) {
             rollWidthMm: null,
           }
         : null,
-      name: group.name ?? null,
+      name: group.name ?? (service ? service.label : null),
       unitPrice: perItem ? (unitPriceOf(group.unitPrice) as Cents) : null,
+      /** Service items: resolved against the database by the order service. */
+      serviceType: service ? service.key : null,
+      spec: service ? group.spec : {},
+      placements: service
+        ? group.placements.map((p) => ({ optionId: p.optionId, quantity: placementQuantityOf(p.quantity) ?? null, notes: p.notes ?? null }))
+        : [],
+      designAssetIds: group.designAssetIds,
+      productPresetId: service?.productRef ? (group.productPresetId ?? null) : null,
+      paperMaterial:
+        service?.material && group.paperMaterial
+          ? { productId: group.paperMaterial.productId, supplier: group.paperMaterial.supplier ?? null, unitCost: group.paperMaterial.unitCost ? unitCostOf(group.paperMaterial.unitCost) : null }
+          : null,
+      clientKey: group.clientKey ?? null,
+      appliesTo: service?.placements ? (group.appliesTo ?? null) : null,
       /** Resolved (checked / suggested) by the order service. */
       departmentId: group.departmentId ?? null,
       pressesPerUnit:
@@ -694,6 +920,13 @@ export const updateOrderSchema = z
     status: z.enum(EDITABLE_STATUSES, { error: "اختار حالة الأوردر" }),
     /** The order's updatedAt when the edit form was opened (stale-edit protection). */
     expectedUpdatedAt: z.iso.datetime().optional(),
+    /** «سبب التعديل» recorded with an invoice revision. */
+    editReason: optionalText(300),
+    /**
+     * The order's costs are CLOSED: changing items / prices reopens them for
+     * review. Only the owner (who may reopen costs) can, and must confirm it.
+     */
+    acknowledgeClosedCosts: z.boolean().default(false),
     /** Required when switching an order-total order to item pricing changes its total. */
     confirmPriceChange: z.boolean().default(false),
   })

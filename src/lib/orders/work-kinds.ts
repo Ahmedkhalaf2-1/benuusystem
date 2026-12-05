@@ -50,6 +50,8 @@ export type WorkKindConfig = {
 /** `fractional`: sold / used in decimals (up to 3 places). Countable units stay whole numbers. */
 export const SALE_UNITS = [
   { code: "PIECE", label: "قطعة", fractional: false },
+  { code: "SET", label: "طقم", fractional: false },
+  { code: "DOZEN", label: "دستة", fractional: false },
   { code: "LINEAR_METER", label: "متر طولي", fractional: true },
   { code: "METER", label: "متر", fractional: true },
   { code: "ROLL", label: "رول", fractional: false },

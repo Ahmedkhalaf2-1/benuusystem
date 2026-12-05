@@ -22,7 +22,8 @@ import { isUniqueViolation } from "@/server/repositories/prisma-errors";
 import type { Actor } from "./actor";
 import { AUDIT_ACTIONS, recordAudit } from "./audit-service";
 import { canAccessOrder, orderScopeSql } from "./order-access";
-import { requireDepartment } from "./department-access";
+import { grantItemFilter, itemInGrant, requireDepartment } from "./department-access";
+import { assertCostsOpen, postMovement, reserveRequirement } from "./inventory-service";
 
 /**
  * Production & delivery in PHYSICAL units of the order (never worker prints).
@@ -43,11 +44,17 @@ type Counters = {
   stage: Partial<Record<PrintOperation, number>>;
   /** Pieces done per design (items with designs). */
   design: Record<string, number>;
+  /** Pieces done per placement (multi-department items with placements). */
+  placement: Record<string, number>;
+  /** Decoration items linked to a manufacturing item: garments received from it. */
+  received: number;
   ready: number;
   delivered: number;
   /** Upper bound for "ready": the least-finished required step (or quantity). */
   maxReady: number;
 };
+
+export type PlacementInfo = { id: string; label: string; position: number; quantity: number };
 
 export type SizeProgress = Counters & { id: string; label: string };
 
@@ -69,6 +76,8 @@ export type GroupProgress = Counters & {
   position: number;
   /** The item's department («القسم»). */
   departmentId: string | null;
+  /** «نوع الخدمة» (work-type access). */
+  serviceType: string | null;
   name: string | null;
   /** «اسم البند» or «البند N». */
   label: string;
@@ -76,6 +85,18 @@ export type GroupProgress = Counters & {
   description: string;
   /** Empty for items without designs (older items: progress per operation). */
   designs: DesignInfo[];
+  /** Multi-department items: placements with their required pieces (Order Item + Placement + Size). */
+  placements: PlacementInfo[];
+  /** Decoration item working on a manufacturing item's garments (null = customer-supplied / independent). */
+  dependency: { id: string; sourceGroupId: string } | null;
+  /** Decoration items working on THIS item's garments. */
+  dependents: string[];
+  /** Before-production workflow stages still open (blocks production / ready). */
+  blocking: string[];
+  /** Measured sales (one lot): the decimal quantity sold (e.g. 2.5 kg); null otherwise. */
+  measured: number | null;
+  /** Inventory: PRODUCT (sold from stock, deducted on delivery) / MATERIAL (paper: consumption first). */
+  inventory: { purpose: "PRODUCT" | "MATERIAL"; requirementId: string; sizeLabel: string; reserved: number; consumed: number }[];
   /** Empty for groups without a size breakdown. */
   sizes: SizeProgress[];
   /**
@@ -95,7 +116,16 @@ export type GroupProgress = Counters & {
  *   designs are enforced on the item total (checked separately) and the
  *   recorder must confirm the same pieces finished all their designs.
  */
-function maxReadyOf(c: Pick<Counters, "quantity" | "stage" | "design">, g: { quantity: number; operations: PrintOperation[]; designs: DesignInfo[] }, isSize: boolean) {
+function maxReadyOf(c: Pick<Counters, "quantity" | "stage" | "design" | "placement">, g: { quantity: number; operations: PrintOperation[]; designs: DesignInfo[]; placements?: PlacementInfo[] }, isSize: boolean) {
+  if (g.placements && g.placements.length > 0) {
+    // A garment is finished only when EVERY placement it needs is done.
+    const bounds = g.placements.map((p) => {
+      const done = c.placement[p.id] ?? 0;
+      if (p.quantity >= g.quantity) return done;
+      return isSize ? c.quantity : done + (c.quantity - p.quantity);
+    });
+    return Math.max(0, Math.min(c.quantity, ...bounds));
+  }
   if (g.designs.length > 0) {
     const bounds = g.designs.map((d) => {
       const done = c.design[d.id] ?? 0;
@@ -119,58 +149,103 @@ export async function loadGroupProgress(db: DbClient, orderId: string): Promise<
         quantity: true,
         name: true,
         departmentId: true,
+        serviceType: true,
+        measuredQuantity: true,
         operations: { select: { operation: true } },
         sizes: { orderBy: { position: "asc" }, select: { id: true, label: true, quantity: true } },
         designs: {
           orderBy: { position: "asc" },
           select: { id: true, position: true, name: true, operation: true, placements: true, customPlacements: true, quantity: true, pressesPerUnit: true },
         },
+        placements: { orderBy: { position: "asc" }, select: { id: true, label: true, position: true, quantity: true } },
+        dependsOn: { select: { id: true, sourceGroupId: true, handovers: { where: { voidedAt: null }, select: { quantity: true, sourceSize: { select: { label: true } } } } } },
+        dependents: { select: { dependentGroupId: true } },
+        workflow: { where: { beforeProduction: true, status: { not: "COMPLETED" } }, orderBy: { position: "asc" }, select: { label: true } },
+        requirements: { where: { status: "OPEN" }, select: { id: true, purpose: true, sizeLabel: true, reserved: true, movements: { select: { quantity: true, type: true } } } },
       },
     }),
-    db.productionStageProgress.groupBy({ by: ["orderGroupId", "orderGroupSizeId", "operation", "designId"], where: { orderId, voidedAt: null }, _sum: { quantity: true } }),
+    db.productionStageProgress.groupBy({ by: ["orderGroupId", "orderGroupSizeId", "operation", "designId", "placementId"], where: { orderId, voidedAt: null }, _sum: { quantity: true } }),
     db.productionReady.groupBy({ by: ["orderGroupId", "orderGroupSizeId"], where: { orderId, voidedAt: null }, _sum: { quantity: true } }),
     db.delivery.groupBy({ by: ["orderGroupId", "orderGroupSizeId"], where: { orderId, voidedAt: null }, _sum: { quantity: true } }),
   ]);
-  return groups.map((g) => {
+  const result: GroupProgress[] = groups.map((g) => {
     const operations = PRINT_OPERATIONS.filter((op) => g.operations.some((o) => o.operation === op));
     const designs: DesignInfo[] = g.designs.map((d) => ({ ...d, label: designLabel(d.position, d.name) }));
-    const shape = { quantity: g.quantity, operations, designs };
-    const counters = (quantity: number, isSize: boolean, match: (row: { orderGroupId: string; orderGroupSizeId: string | null }) => boolean): Counters => {
+    const placements: PlacementInfo[] = g.placements.map((p) => ({ id: p.id, label: p.label, position: p.position, quantity: p.quantity ?? g.quantity }));
+    const shape = { quantity: g.quantity, operations, designs, placements };
+    const handovers = g.dependsOn?.handovers ?? [];
+    const counters = (quantity: number, isSize: boolean, sizeLabel: string | null, match: (row: { orderGroupId: string; orderGroupSizeId: string | null }) => boolean): Counters => {
       const stage: Counters["stage"] = {};
       const design: Counters["design"] = {};
+      const placement: Counters["placement"] = {};
       for (const op of operations) stage[op] = 0;
       for (const d of designs) design[d.id] = 0;
+      for (const p of placements) placement[p.id] = 0;
       for (const s of stages) {
         if (!match(s)) continue;
-        stage[s.operation] = (stage[s.operation] ?? 0) + (s._sum.quantity ?? 0);
+        if (placements.length > 0 && s.placementId) {
+          // Each placement is work on the SAME garments: the step count is the least-advanced placement (below).
+          placement[s.placementId] = (placement[s.placementId] ?? 0) + (s._sum.quantity ?? 0);
+        } else {
+          stage[s.operation] = (stage[s.operation] ?? 0) + (s._sum.quantity ?? 0);
+        }
         if (s.designId) design[s.designId] = (design[s.designId] ?? 0) + (s._sum.quantity ?? 0);
       }
+      if (placements.length > 0) for (const op of operations) stage[op] = Math.max(0, ...placements.map((p) => placement[p.id] ?? 0));
+      const received = handovers.filter((h) => sizeLabel === null || h.sourceSize?.label === sizeLabel).reduce((sum, h) => sum + h.quantity, 0);
       const r = ready.filter(match).reduce((sum, x) => sum + (x._sum.quantity ?? 0), 0);
       const d = delivered.filter(match).reduce((sum, x) => sum + (x._sum.quantity ?? 0), 0);
-      const c = { quantity, stage, design, ready: r, delivered: d, maxReady: 0 };
+      const c = { quantity, stage, design, placement, received, ready: r, delivered: d, maxReady: 0 };
       c.maxReady = maxReadyOf(c, shape, isSize);
       return c;
     };
-    const whole = counters(g.quantity, false, (row) => row.orderGroupId === g.id);
-    const steps = designs.length > 0 ? Object.values(whole.design) : Object.values(whole.stage).map((v) => v ?? 0);
+    const whole = counters(g.quantity, false, null, (row) => row.orderGroupId === g.id);
+    const steps = placements.length > 0 ? Object.values(whole.placement) : designs.length > 0 ? Object.values(whole.design) : Object.values(whole.stage).map((v) => v ?? 0);
     return {
       id: g.id,
       position: g.position,
       departmentId: g.departmentId,
+      serviceType: g.serviceType,
       name: g.name,
       label: itemLabel(g.position, g.name),
       operations,
       description: describeOperations(operations),
       designs,
+      placements,
+      dependency: g.dependsOn ? { id: g.dependsOn.id, sourceGroupId: g.dependsOn.sourceGroupId } : null,
+      dependents: g.dependents.map((d) => d.dependentGroupId),
+      blocking: g.workflow.map((w) => w.label),
+      measured: g.measuredQuantity === null ? null : Number(g.measuredQuantity.toString()),
+      inventory: g.requirements.map((r) => ({
+        purpose: r.purpose as "PRODUCT" | "MATERIAL",
+        requirementId: r.id,
+        sizeLabel: r.sizeLabel,
+        reserved: Number(r.reserved.toString()),
+        consumed: -r.movements.filter((m) => ["CONSUMPTION", "POS_SALE", "REVERSAL"].includes(m.type)).reduce((sum, m) => sum + Number(m.quantity.toString()), 0),
+      })),
       ...whole,
       worked: Math.max(whole.ready, whole.delivered, 0, ...steps),
       sizes: g.sizes.map((size) => ({
         id: size.id,
         label: size.label,
-        ...counters(size.quantity, true, (row) => row.orderGroupId === g.id && row.orderGroupSizeId === size.id),
+        ...counters(size.quantity, true, size.label, (row) => row.orderGroupId === g.id && row.orderGroupSizeId === size.id),
       })),
     };
   });
+  // Decoration items don't deliver on their own: their garments leave with the
+  // manufacturing item they work on. Delivered = what of THEIR finished work
+  // has physically left with those garments (never more than they finished).
+  for (const g of result) {
+    if (!g.dependency) continue;
+    const src = result.find((x) => x.id === g.dependency!.sourceGroupId);
+    if (!src) continue;
+    g.delivered = Math.min(g.ready, src.delivered);
+    for (const s of g.sizes) {
+      const from = src.sizes.find((x) => x.label === s.label);
+      s.delivered = Math.min(s.ready, from ? from.delivered : 0);
+    }
+  }
+  return result;
 }
 
 export function totalsOf(groups: GroupProgress[]) {
@@ -197,9 +272,11 @@ export async function refreshOrderStatus(tx: DbTransaction, actor: Actor, orderI
   else if (order.status === "NEW" && anyProgress) next = "IN_PROGRESS";
 
   if (next !== order.status) {
+    // The actual full-delivery date: the business date of the last valid delivery (not the entry time).
+    const last = next === "COMPLETED" ? await tx.delivery.aggregate({ where: { orderId, voidedAt: null }, _max: { deliveredAt: true } }) : null;
     await tx.order.update({
       where: { id: orderId },
-      data: { status: next, completedAt: next === "COMPLETED" ? new Date() : null },
+      data: { status: next, completedAt: next === "COMPLETED" ? new Date() : null, deliveredOn: last?._max.deliveredAt ?? null },
     });
     await recordAudit(tx, {
       userId: actor.id,
@@ -233,13 +310,13 @@ async function openOrderForWrite(tx: DbTransaction, actor: Actor, orderId: strin
     if (!(await lockOrder(tx, orderId))) throw new AppError("NOT_FOUND", "الأوردر مش موجود");
     const grant = await requireDepartment(tx, actor, scope.departmentId, "record");
     const order = await tx.order.findFirst({
-      where: { id: orderId, archivedAt: null, ...(grant.includeHidden ? {} : { hiddenFromDepartments: false }), groups: { some: { departmentId: scope.departmentId } } },
+      where: { id: orderId, archivedAt: null, ...(grant.includeHidden ? {} : { hiddenFromDepartments: false }), groups: { some: grantItemFilter(scope.departmentId, grant.workTypes) } },
       select: { status: true, unit: true },
     });
     if (!order) throw new AppError("NOT_FOUND", "الأوردر مش موجود");
     if (order.status === "CANCELLED") throw new AppError("CONFLICT", "الأوردر ده ملغي ومينفعش يتسجل عليه إنتاج");
     // Only the department's own items are writable (others look like they don't exist).
-    const groups = (await loadGroupProgress(tx, orderId)).filter((g) => g.departmentId === scope.departmentId);
+    const groups = (await loadGroupProgress(tx, orderId)).filter((g) => itemInGrant(g, grant));
     return { unit: order.unit, groups, auditMeta: { departmentId: scope.departmentId, via: "department" } };
   }
   if (!(await lockOrder(tx, orderId)) || !(await canAccessOrder(tx, actor, orderId))) throw new AppError("NOT_FOUND", "الأوردر مش موجود");
@@ -325,9 +402,13 @@ export async function insertStageProgress(
   tx: DbTransaction,
   actor: Actor,
   ctx: WriteCtx,
-  input: { orderId: string; orderGroupId: string; orderGroupSizeId?: string; designId?: string; operation: PrintOperation; quantity: number; workDate: string; notes?: string; idempotencyKey: string; workLogId?: string },
+  input: { orderId: string; orderGroupId: string; orderGroupSizeId?: string; designId?: string; placementId?: string; operation: PrintOperation; quantity: number; workDate: string; notes?: string; idempotencyKey: string; workLogId?: string },
 ) {
   const g = findGroup(ctx.groups, input.orderGroupId);
+  // Preparatory workflow stages first (items created with a workflow).
+  if (g.blocking.length > 0) {
+    throw new AppError("VALIDATION_ERROR", `لسه مراحل التجهيز مخلصتش: ${g.blocking.join("، ")}`, { fieldErrors: { workflow: [`خلّص الأول: ${g.blocking.join("، ")}`] } });
+  }
   if (!g.operations.includes(input.operation)) {
     throw new AppError("VALIDATION_ERROR", undefined, {
       fieldErrors: { operation: [`البند ده مش محتاج ${OPERATION_LABELS[input.operation]}`] },
@@ -364,8 +445,36 @@ export async function insertStageProgress(
       });
     }
   }
+  // Multi-department items with placements: recorded per placement (Order Item + Placement + Size).
+  const placement = g.placements.length > 0 ? g.placements.find((p) => p.id === input.placementId) : undefined;
+  if (g.placements.length > 0 && !placement) {
+    throw new AppError("VALIDATION_ERROR", undefined, { fieldErrors: { placementId: ["اختار مكان الشغل اللي اتعمل"] } });
+  }
+  if (g.placements.length === 0 && input.placementId) {
+    throw new AppError("VALIDATION_ERROR", undefined, { fieldErrors: { placementId: ["البند ده من غير أماكن"] } });
+  }
+  const who = t.label ? `مقاس ${t.label}: ` : "";
+  const field = input.orderGroupSizeId ? sizeField(input.orderGroupSizeId) : "quantity";
+  if (placement) {
+    const doneHere = t.placement[placement.id] ?? 0;
+    const doneAll = g.placement[placement.id] ?? 0;
+    const capHere = input.orderGroupSizeId ? Math.min(t.quantity, placement.quantity) : placement.quantity;
+    if (doneHere + input.quantity > capHere || doneAll + input.quantity > placement.quantity) {
+      const left = Math.max(0, Math.min(capHere - doneHere, placement.quantity - doneAll));
+      throw new AppError("VALIDATION_ERROR", undefined, { fieldErrors: { [field]: [`${who}${placement.label} فاضل فيه ${n(left, ctx.unit)} بس (اتعمل ${n(doneAll, ctx.unit)} من ${n(placement.quantity, ctx.unit)})`] } });
+    }
+  }
+  // Decoration on a manufacturing item's garments: never more than the garments handed over.
+  if (g.dependency) {
+    const doneOnGarments = placement ? (t.placement[placement.id] ?? 0) : (t.stage[input.operation] ?? 0);
+    if (doneOnGarments + input.quantity > t.received) {
+      throw new AppError("VALIDATION_ERROR", undefined, {
+        fieldErrors: { [field]: [`${who}القطع المستلمة من بند التصنيع ${n(t.received, ctx.unit)} بس (اتشغل عليها ${n(doneOnGarments, ctx.unit)})`] },
+      });
+    }
+  }
   const done = t.stage[input.operation] ?? 0;
-  if (!design && done + input.quantity > t.quantity) {
+  if (!design && !placement && done + input.quantity > t.quantity) {
     const who = t.label ? `مقاس ${t.label}: ` : "";
     throw new AppError("VALIDATION_ERROR", undefined, {
       fieldErrors: {
@@ -382,6 +491,7 @@ export async function insertStageProgress(
       orderGroupSizeId: input.orderGroupSizeId,
       operation: input.operation,
       designId: design?.id,
+      placementId: placement?.id,
       quantity: input.quantity,
       workDate: dateFromString(input.workDate),
       notes: input.notes,
@@ -392,7 +502,10 @@ export async function insertStageProgress(
     select: { id: true },
   });
   bump(g, input.orderGroupSizeId, (c) => {
-    c.stage[input.operation] = (c.stage[input.operation] ?? 0) + input.quantity;
+    if (placement) {
+      c.placement[placement.id] = (c.placement[placement.id] ?? 0) + input.quantity;
+      c.stage[input.operation] = Math.max(c.stage[input.operation] ?? 0, c.placement[placement.id]!);
+    } else c.stage[input.operation] = (c.stage[input.operation] ?? 0) + input.quantity;
     if (design) c.design[design.id] = (c.design[design.id] ?? 0) + input.quantity;
   });
   await recordAudit(tx, {
@@ -407,6 +520,8 @@ export async function insertStageProgress(
       size: t.label ?? null,
       operation: input.operation,
       designId: design?.id ?? null,
+      placementId: placement?.id ?? null,
+      placement: placement?.label ?? null,
       quantity: input.quantity,
       workLogId: input.workLogId ?? null,
       ...ctx.auditMeta,
@@ -423,8 +538,32 @@ async function insertReady(
 ) {
   const g = findGroup(ctx.groups, input.orderGroupId);
   const t = targetOf(g, input.orderGroupSizeId);
+  if (g.blocking.length > 0) {
+    throw new AppError("VALIDATION_ERROR", `لسه مراحل التجهيز مخلصتش: ${g.blocking.join("، ")}`, { fieldErrors: { workflow: [`خلّص الأول: ${g.blocking.join("، ")}`] } });
+  }
+  // Paper printing: the material actually used must be recorded before the work is «جاهز».
+  const material = g.inventory.find((x) => x.purpose === "MATERIAL");
+  if (material && material.consumed <= 0) {
+    throw new AppError("VALIDATION_ERROR", "سجّل الخامة المستهلكة للبند ده الأول (من «تسجيل خامة»)", { fieldErrors: { quantity: ["سجّل الخامة المستهلكة الأول"] } });
+  }
+  // Products sold from stock: only what is physically held for the order can be «جاهز».
+  const sizeLabel = t.label ?? "";
+  const product = g.inventory.find((x) => x.purpose === "PRODUCT" && x.sizeLabel === sizeLabel);
+  if (product) {
+    await reserveRequirement(tx, product.requirementId);
+    const req = await tx.materialRequirement.findUniqueOrThrow({ where: { id: product.requirementId }, select: { reserved: true } });
+    const held = Number(req.reserved.toString());
+    const pending = t.ready + input.quantity - t.delivered;
+    // A measured sale (e.g. 2.5 kg) is one lot: the whole measured quantity must be held.
+    const needed = g.measured !== null ? (pending > 0 ? g.measured : 0) : pending;
+    if (held < needed) {
+      throw new AppError("VALIDATION_ERROR", `المنتج مش موجود في المخزن بالكمية دي${sizeLabel ? ` (مقاس ${sizeLabel})` : ""} — المحجوز ${held} بس. استلم مشتريات أو حوّله لطلب شراء.`, {
+        fieldErrors: { [input.orderGroupSizeId ? sizeField(input.orderGroupSizeId) : "quantity"]: [`المتاح في المخزن ${held} بس`] },
+      });
+    }
+  }
   // Designs on only part of a sized item are enforced on the item total.
-  if (input.orderGroupSizeId && g.designs.length > 0 && g.ready + input.quantity > g.maxReady) {
+  if (input.orderGroupSizeId && (g.designs.length > 0 || g.placements.length > 0) && g.ready + input.quantity > g.maxReady) {
     throw new AppError("VALIDATION_ERROR", undefined, {
       fieldErrors: {
         [sizeField(input.orderGroupSizeId)]: [`أقصى عدد ممكن يبقى جاهز في البند كله دلوقتي ${n(Math.max(0, g.maxReady - g.ready), ctx.unit)} — حسب الرسومات اللي خلصت.`],
@@ -545,7 +684,12 @@ export async function recordStageProgress(db: PrismaClient, actor: Actor, payloa
         const twin = await tx.productionStageProgress.findUnique({ where: { idempotencyKey: firstRowKey(input) }, select: { id: true } });
         if (twin) return { id: twin.id, replayed: true };
         const g = findGroup(ctx.groups, input.orderGroupId);
-        const singleStep = g.designs.length > 0 ? g.designs.length === 1 && g.designs[0]!.quantity >= g.quantity : g.operations.length === 1;
+        const singleStep =
+          g.placements.length > 0
+            ? g.placements.length === 1 && g.placements[0]!.quantity >= g.quantity
+            : g.designs.length > 0
+              ? g.designs.length === 1 && g.designs[0]!.quantity >= g.quantity
+              : g.operations.length === 1;
         if (input.alsoReady && !singleStep) {
           throw new AppError("VALIDATION_ERROR", "البند ده فيه أكتر من مرحلة أو رسمة. أكّد الجاهز من «جاهز للتسليم» لما القطع تخلص كل الشغل.");
         }
@@ -556,6 +700,7 @@ export async function recordStageProgress(db: PrismaClient, actor: Actor, payloa
             orderGroupId: g.id,
             orderGroupSizeId: line.sizeId,
             designId: input.designId,
+            placementId: input.placementId,
             operation: input.operation,
             quantity: line.quantity,
             workDate: input.workDate,
@@ -600,9 +745,14 @@ export async function recordReady(db: PrismaClient, actor: Actor, payload: Recor
         const g = findGroup(ctx.groups, input.orderGroupId);
         // Several steps or designs (or a design on only some pieces): the
         // recorder confirms these exact pieces finished everything they need.
-        const needsConfirm = g.designs.length > 0 ? g.designs.length > 1 || g.designs.some((d) => d.quantity < g.quantity) : g.operations.length > 1;
+        const needsConfirm =
+          g.placements.length > 0
+            ? g.placements.length > 1 || g.placements.some((p) => p.quantity < g.quantity)
+            : g.designs.length > 0
+              ? g.designs.length > 1 || g.designs.some((d) => d.quantity < g.quantity)
+              : g.operations.length > 1;
         if (needsConfirm && !input.confirmAllOperations) {
-          const what = g.designs.length > 0 ? g.designs.map((d) => d.label).join(" + ") : g.description;
+          const what = g.placements.length > 0 ? g.placements.map((p) => p.label).join(" + ") : g.designs.length > 0 ? g.designs.map((d) => d.label).join(" + ") : g.description;
           throw new AppError("VALIDATION_ERROR", undefined, {
             fieldErrors: { confirmAllOperations: [`أكّد إن نفس القطع خلصت كل الشغل المطلوب لها (${what})`] },
           });
@@ -641,10 +791,23 @@ export async function recordDelivery(db: PrismaClient, actor: Actor, payload: Re
         const twin = await tx.delivery.findUnique({ where: { idempotencyKey: firstRowKey(input) }, select: { id: true } });
         if (twin) return { id: twin.id, replayed: true };
         const g = findGroup(ctx.groups, input.orderGroupId);
+        if (g.dependency) {
+          const src = ctx.groups.find((x) => x.id === g.dependency!.sourceGroupId);
+          throw new AppError("VALIDATION_ERROR", `البند ده شغل على قطع «${src?.label ?? "بند التصنيع"}» — التسليم للعميل بيتسجل على بند التصنيع نفسه (القطعة بكل شغلها).`, { fieldErrors: { orderGroupId: ["سلّم من بند التصنيع"] } });
+        }
         let first: { id: string } | null = null;
         for (const line of linesFor(g, input)) {
           const t = targetOf(g, line.sizeId);
-          const available = t.ready - t.delivered;
+          // A garment leaves only when every decoration on it is finished (each linked item's «جاهز»).
+          let available = t.ready - t.delivered;
+          for (const depId of g.dependents) {
+            const d = ctx.groups.find((x) => x.id === depId);
+            if (!d) continue;
+            const ds = t.label ? d.sizes.find((x) => x.label === t.label) : undefined;
+            const dTarget = t.label ? ds : d;
+            const covered = dTarget ? dTarget.ready + (t.quantity - Math.min(t.quantity, dTarget.quantity)) : t.quantity;
+            if (covered - t.delivered < available) available = Math.max(0, covered - t.delivered);
+          }
           if (line.quantity > available) {
             const who = t.label ? `مقاس ${t.label}: ` : "";
             throw new AppError("VALIDATION_ERROR", undefined, {
@@ -671,6 +834,31 @@ export async function recordDelivery(db: PrismaClient, actor: Actor, payload: Re
           bump(g, line.sizeId, (c) => {
             c.delivered += line.quantity;
           });
+          // Products sold from stock leave the warehouse with this delivery — exactly once (unique source).
+          const sold = g.inventory.find((x) => x.purpose === "PRODUCT" && x.sizeLabel === (t.label ?? ""));
+          if (sold) {
+            // Selling from stock adds the goods' cost to the order: not on a closed-cost order.
+            await assertCostsOpen(tx, input.orderId);
+            const qty = g.measured !== null ? BigInt(Math.round(g.measured * 1000)) : BigInt(line.quantity) * 1000n;
+            const req = await tx.materialRequirement.findUniqueOrThrow({ where: { id: sold.requirementId } });
+            const reserved = BigInt(Math.round(Number(req.reserved.toString()) * 1000));
+            const release = reserved < qty ? reserved : qty;
+            await postMovement(tx, actor, {
+              productId: req.productId,
+              size: req.sizeLabel,
+              type: "POS_SALE",
+              quantity: -qty,
+              date: input.deliveredAt,
+              orderId: input.orderId,
+              orderGroupId: g.id,
+              requirementId: req.id,
+              deliveryId: row.id,
+              sourceRef: `delivery:${row.id}`,
+              idempotencyKey: randomUUID(),
+              releaseReserved: release,
+            });
+            if (release > 0n) await tx.materialRequirement.update({ where: { id: req.id }, data: { reserved: (Number(reserved - release) / 1000).toFixed(3) } });
+          }
           await recordAudit(tx, {
             userId: actor.id,
             action: AUDIT_ACTIONS.DELIVERY_RECORDED,
@@ -706,8 +894,18 @@ export async function voidStageProgress(db: PrismaClient, actor: Actor, payload:
     if (rec.voidedAt) throw new AppError("CONFLICT", "السجل ده ملغي بالفعل");
     const g = findGroup(await loadGroupProgress(tx, rec.orderId), rec.orderGroupId);
     const t = targetOf(g, rec.orderGroupSizeId ?? undefined);
-    const after = (t.stage[rec.operation] ?? 0) - rec.quantity;
-    if (after < t.ready) {
+    // Placement work already handed over can't lose its production record.
+    if (rec.placementId) {
+      const rows = await tx.placementHandover.aggregate({ where: { orderGroupId: rec.orderGroupId, placementId: rec.placementId, voidedAt: null, ...(rec.orderGroupSizeId ? { orderGroupSizeId: rec.orderGroupSizeId } : {}) }, _sum: { quantity: true } });
+      const handed = rows._sum.quantity ?? 0;
+      const producedAfter = (t.placement[rec.placementId] ?? 0) - rec.quantity;
+      if (producedAfter < handed) throw new AppError("CONFLICT", `مينفعش: اتسلم من المكان ده ${formatNumber(handed)}، والإنتاج هيبقى ${formatNumber(producedAfter)} بس. ألغِ تسليم المكان الأول.`);
+    }
+    const after = rec.placementId ? (t.placement[rec.placementId] ?? 0) - rec.quantity : (t.stage[rec.operation] ?? 0) - rec.quantity;
+    const pl = rec.placementId ? g.placements.find((x) => x.id === rec.placementId) : undefined;
+    // A placement on every piece bounds «جاهز» like a step; a partial placement bounds it on the item total.
+    const readyBound = pl ? (pl.quantity >= g.quantity ? after : after + (t.quantity - Math.min(t.quantity, pl.quantity))) : after;
+    if (readyBound < t.ready) {
       const who = t.label ? ` (مقاس ${t.label})` : "";
       throw new AppError("CONFLICT", `مينفعش: اتسجل ${formatNumber(t.ready)} قطعة جاهزة${who}، و${OPERATION_LABELS[rec.operation]} هيبقى ${formatNumber(after)} بس. ألغِ سجل الجاهز الأول.`);
     }
@@ -763,6 +961,25 @@ export async function voidDelivery(db: PrismaClient, actor: Actor, payload: { id
     const updated = await tx.delivery.updateMany({ where: { id, voidedAt: null }, data: { voidedAt: new Date(), voidedById: actor.id, voidReason: reason } });
     if (updated.count === 0) throw new AppError("CONFLICT", "التسليم ده ملغي بالفعل");
     const rec = await tx.delivery.findUniqueOrThrow({ where: { id }, select: { orderId: true, quantity: true, orderGroupSize: { select: { label: true } } } });
+    // The goods didn't leave after all: put sold stock back (an exact reversal) and hold it for the order again.
+    const soldMoves = await tx.stockMovement.findMany({ where: { deliveryId: id, reversedBy: null } });
+    if (soldMoves.length > 0) await assertCostsOpen(tx, rec.orderId);
+    for (const m of soldMoves) {
+      await postMovement(tx, actor, {
+        productId: m.productId,
+        size: m.sizeLabel,
+        type: "REVERSAL",
+        quantity: -BigInt(Math.round(Number(m.quantity.toString()) * 1000)),
+        date: todayDateString(),
+        orderId: m.orderId,
+        orderGroupId: m.orderGroupId,
+        requirementId: m.requirementId,
+        reversalOfId: m.id,
+        idempotencyKey: randomUUID(),
+        notes: `إلغاء تسليم: ${reason}`,
+      });
+      if (m.requirementId) await reserveRequirement(tx, m.requirementId);
+    }
     await recordAudit(tx, {
       userId: actor.id,
       action: AUDIT_ACTIONS.DELIVERY_VOIDED,

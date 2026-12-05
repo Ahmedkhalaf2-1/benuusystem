@@ -89,6 +89,34 @@ export const PERMISSIONS = [
   "workers:correct",
   /** Labour cost per order. */
   "labor:view",
+  // Configuration & invoices (multi-department orders)
+  /** «+»: add a new choice (thread colour, vinyl type, placement…) while creating an order. */
+  "options:add",
+  /** Settings of the configurable choices: rename, deactivate, reorder. */
+  "options:manage",
+  /** «تعديل الفاتورة»: change item prices / invoice total of an existing order (never below what was paid). */
+  "invoices:edit",
+  /** Design archive housekeeping: archive (hide) designs, edit their titles. */
+  "designs:manage",
+  // Inventory & production (Phase 2)
+  /** Products, stock balances, movements and requirements — quantities only, never costs. */
+  "inventory:view",
+  /** Unit costs, stock value, purchase prices and supplier obligations of inventory. */
+  "inventory:view-costs",
+  /** Add / edit inventory products. */
+  "inventory:manage",
+  /** Receive purchased goods into stock. */
+  "inventory:receive",
+  /** Opening balances, stock-count adjustments, returns and reversals (audited). */
+  "inventory:adjust",
+  /** Record material consumed by an order item. */
+  "inventory:consume",
+  /** Purchase requests to suppliers for material requirements. */
+  "procurement:manage",
+  /** Edit production workflow templates (settings). */
+  "workflows:configure",
+  /** «متابعة أوردرات DTF» (quantities; money parts need prices / costs permissions too). */
+  "dtf:track",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -127,6 +155,19 @@ export const STAFF_GRANTABLE = [
   "work:record",
   "finance:view-summary",
   "documents:customer-financial",
+  "options:add",
+  "options:manage",
+  "invoices:edit",
+  "designs:manage",
+  "inventory:view",
+  "inventory:view-costs",
+  "inventory:manage",
+  "inventory:receive",
+  "inventory:adjust",
+  "inventory:consume",
+  "procurement:manage",
+  "workflows:configure",
+  "dtf:track",
 ] as const satisfies readonly Permission[];
 
 export type GrantablePermission = (typeof STAFF_GRANTABLE)[number];
@@ -154,6 +195,16 @@ export const PERMISSION_REQUIRES: Partial<Record<GrantablePermission, readonly G
   "suppliers:manage": ["suppliers:view"],
   "work:record": ["workers:view"],
   "documents:customer-financial": ["payments:view", "customers:view-contact"],
+  "options:manage": ["options:add"],
+  "invoices:edit": ["orders:edit", "orders:view-prices"],
+  "designs:manage": ["orders:view"],
+  "inventory:view-costs": ["inventory:view"],
+  "inventory:manage": ["inventory:view"],
+  "inventory:receive": ["inventory:view", "suppliers:view"],
+  "inventory:adjust": ["inventory:view"],
+  "inventory:consume": ["inventory:view", "orders:view"],
+  "procurement:manage": ["inventory:view", "suppliers:view"],
+  "dtf:track": ["orders:view"],
 };
 
 export function isGrantable(key: string): key is GrantablePermission {

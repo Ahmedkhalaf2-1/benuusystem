@@ -9,6 +9,10 @@
 #      lives on the server), record its SHA-256;
 #   4. delete local backups older than BACKUP_KEEP_DAYS;
 #   5. copy off-server (optional rclone remote) and ping a dead-man's switch.
+#   6. (UPLOAD_DIR set) the private design-archive files, as a tar archive
+#      taken AFTER the database dump — so every file the dump references is in
+#      it (files are content-addressed and never changed or deleted by the app)
+#      — encrypted and checksummed the same way.
 # Any failure exits non-zero, so systemd marks the run failed and the
 # health-check URL (if set) receives /fail.
 set -Eeuo pipefail   # -E: the ERR trap also fires for failures inside functions
@@ -89,6 +93,37 @@ if [ -n "$BACKUP_RCLONE_REMOTE" ]; then
   rclone copy --no-traverse "$FINAL" "$BACKUP_RCLONE_REMOTE"
   rclone copy --no-traverse "$FINAL.sha256" "$BACKUP_RCLONE_REMOTE"
   log "copied off-server to ${BACKUP_RCLONE_REMOTE%%:*}:"
+fi
+
+# 6. Design archive files (database rows reference them by storage key).
+if [ -n "${UPLOAD_DIR:-}" ]; then
+  if [ ! -d "$UPLOAD_DIR" ]; then
+    echo "UPLOAD_DIR ($UPLOAD_DIR) does not exist — refusing to report a backup without the design files" >&2
+    false
+  fi
+  UNAME="benuuprint-${STAMP}.uploads.tar.gz"
+  UTMP="$(mktemp "$BACKUP_DIR/.inprogress.XXXXXX")"
+  tar -C "$UPLOAD_DIR" -czf "$UTMP" .
+  # The archive must read back; count its files for the log.
+  UCOUNT="$(tar -tzf "$UTMP" | grep -vc '/$' || true)"
+  if [ -n "$BACKUP_RECIPIENT_CERT" ]; then
+    UFINAL="$BACKUP_DIR/${UNAME}.cms"
+    openssl cms -encrypt -binary -aes256 -stream -outform DER -in "$UTMP" -out "$UFINAL.part" "$BACKUP_RECIPIENT_CERT"
+  else
+    UFINAL="$BACKUP_DIR/${UNAME}"
+    cp "$UTMP" "$UFINAL.part"
+  fi
+  rm -f -- "$UTMP"
+  mv "$UFINAL.part" "$UFINAL"
+  chmod 600 "$UFINAL"
+  printf '%s  %s\n' "$(sha256_of "$UFINAL")" "$(basename "$UFINAL")" > "$UFINAL.sha256"
+  chmod 600 "$UFINAL.sha256"
+  log "wrote $(basename "$UFINAL") (${UCOUNT} files)"
+  find "$BACKUP_DIR" -maxdepth 1 -type f -name 'benuuprint-*.uploads.tar.gz*' -mtime +"$BACKUP_KEEP_DAYS" -print -delete | sed 's/^/removed old backup: /'
+  if [ -n "$BACKUP_RCLONE_REMOTE" ]; then
+    rclone copy --no-traverse "$UFINAL" "$BACKUP_RCLONE_REMOTE"
+    rclone copy --no-traverse "$UFINAL.sha256" "$BACKUP_RCLONE_REMOTE"
+  fi
 fi
 
 ping_check ""

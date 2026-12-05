@@ -80,6 +80,31 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
     ],
   },
   {
+    key: "configuration",
+    label: "الإعدادات والفواتير",
+    items: [
+      { key: "options:add", label: "يضيف اختيار جديد (+) وهو بيسجل أوردر", hint: "لون خيط، نوع فينيل، مكان طباعة…", kind: "write" },
+      { key: "options:manage", label: "يدير الاختيارات", hint: "يغيّر الأسماء ويوقف أو يرجّع اختيارات", kind: "write" },
+      { key: "invoices:edit", label: "يعدّل الفاتورة (أسعار البنود)", hint: "متسجل بالقيمة القديمة والجديدة، ومينفعش تقل عن المدفوع", kind: "write", sensitive: true },
+      { key: "designs:manage", label: "يدير أرشيف التصميمات", hint: "يأرشف تصميم أو يغيّر اسمه — من غير ما يأثر على الأوردرات القديمة", kind: "write" },
+    ],
+  },
+  {
+    key: "inventory",
+    label: "المخزن والإنتاج",
+    items: [
+      { key: "inventory:view", label: "يشوف المخزن", hint: "المنتجات والأرصدة والحركات والاحتياجات — كميات بس", kind: "read" },
+      { key: "inventory:view-costs", label: "يشوف تكلفة المخزن", hint: "أسعار الشراء وقيمة المخزون والتزامات الموردين", kind: "read", sensitive: true },
+      { key: "inventory:manage", label: "يضيف ويعدّل منتجات المخزن", kind: "write" },
+      { key: "inventory:receive", label: "يستلم مشتريات في المخزن", kind: "write" },
+      { key: "inventory:adjust", label: "يعمل رصيد افتتاحي وتسويات ومرتجعات وإلغاء حركات", hint: "كلها متسجلة بالسبب", kind: "write", sensitive: true },
+      { key: "inventory:consume", label: "يسجّل خامة مستهلكة على أوردر", kind: "write" },
+      { key: "procurement:manage", label: "يعمل طلبات شراء من الموردين", kind: "write" },
+      { key: "workflows:configure", label: "يعدّل مراحل الإنتاج", hint: "الأوردرات القديمة بتفضل بمراحلها", kind: "write" },
+      { key: "dtf:track", label: "يشوف متابعة أوردرات DTF", hint: "الفلوس فيها محتاجة صلاحية الأسعار / التكلفة", kind: "read" },
+    ],
+  },
+  {
     key: "finance",
     label: "ملخص الفلوس",
     items: [{ key: "finance:view-summary", label: "يشوف فلوس الشهر في الرئيسية", hint: "اللي اتحصّل واتدفع في الشهر لكل الشركة", kind: "read", sensitive: true }],

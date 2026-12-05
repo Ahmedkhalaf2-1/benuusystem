@@ -38,6 +38,10 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/opt/benuuprint/releases
+# Design archive files (UPLOAD_DIR). systemd creates /var/lib/benuuprint owned
+# by the service user; include it in backups (see docs/multi-department-orders.md).
+StateDirectory=benuuprint
+StateDirectoryMode=0750
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true

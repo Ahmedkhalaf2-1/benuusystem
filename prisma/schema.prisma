@@ -38,6 +38,11 @@ model User {
   /// PARTNER only: the supplier record that holds what Benuuprint owes this
   /// partner (order costs + outgoing payments). One partner ↔ one supplier.
   supplierId         String?  @unique @map("supplier_id") @db.Uuid
+  /// Role template the owner last applied («قالب الدور»): ADMIN, MANAGER,
+  /// DEPARTMENT_MANAGER, TECHNICIAN, PARTNER, ACCOUNTANT, SALES. A label of
+  /// where the grants came from — authorization never reads it (see
+  /// src/lib/auth/role-templates.ts).
+  roleTemplate       String?  @map("role_template") @db.VarChar(30)
   createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -71,23 +76,41 @@ model User {
   deliveriesRecorded    Delivery[]                @relation("DeliveryRecordedBy")
   deliveriesVoided      Delivery[]                @relation("DeliveryVoidedBy")
 
-  financialAccountsCreated  FinancialAccount[]       @relation("FinancialAccountCreatedBy")
-  treasuryMovementsRecorded TreasuryMovement[]       @relation("TreasuryMovementRecordedBy")
-  treasuryMovementsVoided   TreasuryMovement[]       @relation("TreasuryMovementVoidedBy")
-  reconciliationsRecorded   TreasuryReconciliation[] @relation("ReconciliationRecordedBy")
-  orderAccess               OrderAccess[]            @relation("OrderAccessUser")
-  orderAccessGranted        OrderAccess[]            @relation("OrderAccessGrantedBy")
-  departmentMemberships     DepartmentMember[]       @relation("DepartmentMemberUser")
-  departmentGrants          DepartmentMember[]       @relation("DepartmentMemberGrantedBy")
-  departmentsCreated        Department[]             @relation("DepartmentCreatedBy")
-  partnerSupplier           Supplier?                @relation("PartnerSupplier", fields: [supplierId], references: [id], onDelete: Restrict)
-  valueSharesSet            OrderGroupValueShare[]   @relation("ValueShareSetBy")
-  costRevisions             OrderCostRevision[]      @relation("CostRevisionBy")
-  workKindSettings          WorkKindSetting[]        @relation("WorkKindSettingBy")
-  presetsCreated            ProductPreset[]          @relation("PresetCreatedBy")
-  recurringExpenses         RecurringExpense[]       @relation("RecurringExpenseCreatedBy")
-  monthlyClosesConfirmed    MonthlyClose[]           @relation("MonthlyCloseConfirmedBy")
-  monthlyCloseEvents        MonthlyCloseEvent[]      @relation("MonthlyCloseEventBy")
+  financialAccountsCreated   FinancialAccount[]       @relation("FinancialAccountCreatedBy")
+  treasuryMovementsRecorded  TreasuryMovement[]       @relation("TreasuryMovementRecordedBy")
+  treasuryMovementsVoided    TreasuryMovement[]       @relation("TreasuryMovementVoidedBy")
+  reconciliationsRecorded    TreasuryReconciliation[] @relation("ReconciliationRecordedBy")
+  orderAccess                OrderAccess[]            @relation("OrderAccessUser")
+  orderAccessGranted         OrderAccess[]            @relation("OrderAccessGrantedBy")
+  departmentMemberships      DepartmentMember[]       @relation("DepartmentMemberUser")
+  departmentGrants           DepartmentMember[]       @relation("DepartmentMemberGrantedBy")
+  departmentsCreated         Department[]             @relation("DepartmentCreatedBy")
+  partnerSupplier            Supplier?                @relation("PartnerSupplier", fields: [supplierId], references: [id], onDelete: Restrict)
+  valueSharesSet             OrderGroupValueShare[]   @relation("ValueShareSetBy")
+  costRevisions              OrderCostRevision[]      @relation("CostRevisionBy")
+  workKindSettings           WorkKindSetting[]        @relation("WorkKindSettingBy")
+  presetsCreated             ProductPreset[]          @relation("PresetCreatedBy")
+  recurringExpenses          RecurringExpense[]       @relation("RecurringExpenseCreatedBy")
+  monthlyClosesConfirmed     MonthlyClose[]           @relation("MonthlyCloseConfirmedBy")
+  monthlyCloseEvents         MonthlyCloseEvent[]      @relation("MonthlyCloseEventBy")
+  optionValuesCreated        OptionValue[]            @relation("OptionValueCreatedBy")
+  designAssetsUploaded       DesignAsset[]            @relation("DesignAssetUploadedBy")
+  designAssetsArchived       DesignAsset[]            @relation("DesignAssetArchivedBy")
+  designLinksCreated         OrderDesignLink[]        @relation("OrderDesignLinkCreatedBy")
+  orderRevisions             OrderRevision[]          @relation("OrderRevisionBy")
+  stockMovesRecorded         StockMovement[]          @relation("StockMovementBy")
+  procurementsCreated        Procurement[]            @relation("ProcurementBy")
+  procurementsCancelled      Procurement[]            @relation("ProcurementCancelledBy")
+  workflowStagesStarted      ItemWorkflowStage[]      @relation("StageStartedBy")
+  workflowStagesCompleted    ItemWorkflowStage[]      @relation("StageCompletedBy")
+  workflowEvents             ItemWorkflowEvent[]      @relation("WorkflowEventBy")
+  dependenciesCreated        ItemDependency[]         @relation("DependencyBy")
+  handoversRecorded          ItemHandover[]           @relation("HandoverBy")
+  handoversVoided            ItemHandover[]           @relation("HandoverVoidedBy")
+  shortagesRecorded          ItemShortage[]           @relation("ShortageBy")
+  placementHandoversRecorded PlacementHandover[]      @relation("PlacementHandoverBy")
+  placementHandoversVoided   PlacementHandover[]      @relation("PlacementHandoverVoidedBy")
+  shortagesVoided            ItemShortage[]           @relation("ShortageVoidedBy")
 
   @@map("users")
 }
@@ -163,8 +186,9 @@ model Customer {
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  createdBy User    @relation("CustomerCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
-  orders    Order[]
+  createdBy    User          @relation("CustomerCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  orders       Order[]
+  designAssets DesignAsset[]
 
   @@index([name])
   @@index([phone])
@@ -267,17 +291,32 @@ model Order {
   createdAt             DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt             DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  customer      Customer                  @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  createdBy     User                      @relation("OrderCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
-  archivedBy    User?                     @relation("OrderArchivedBy", fields: [archivedById], references: [id], onDelete: Restrict)
-  groups        OrderGroup[]
-  payments      OrderPayment[]
-  costs         OrderCost[]
-  workLogs      WorkerWorkLog[]
-  stageProgress ProductionStageProgress[]
-  ready         ProductionReady[]
-  deliveries    Delivery[]
-  access        OrderAccess[]
+  /// «كود الأوردر»: optional customer-facing code (stored upper-case). Shown as #number when empty.
+  code           String?   @unique @db.VarChar(40)
+  /// Bumped on every invoice edit (one OrderRevision row per version).
+  invoiceVersion Int       @default(0) @map("invoice_version")
+  /// Business date of the LAST customer delivery that completed the order
+  /// (actual full delivery — never an internal placement handover). Null while open.
+  deliveredOn    DateTime? @map("delivered_on") @db.Date
+
+  customer           Customer                  @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  createdBy          User                      @relation("OrderCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  archivedBy         User?                     @relation("OrderArchivedBy", fields: [archivedById], references: [id], onDelete: Restrict)
+  groups             OrderGroup[]
+  payments           OrderPayment[]
+  costs              OrderCost[]
+  workLogs           WorkerWorkLog[]
+  stageProgress      ProductionStageProgress[]
+  ready              ProductionReady[]
+  deliveries         Delivery[]
+  access             OrderAccess[]
+  designLinks        OrderDesignLink[]
+  revisions          OrderRevision[]
+  requirements       MaterialRequirement[]
+  procurements       Procurement[]
+  stockMoves         StockMovement[]
+  dependencies       ItemDependency[]
+  placementHandovers PlacementHandover[]
 
   @@index([customerId])
   @@index([status, deliveryDate])
@@ -332,23 +371,44 @@ model OrderGroup {
   billableLengthMm Int?               @map("billable_length_mm")
   /// MEASURED items: the sold quantity with up to 3 decimals (e.g. 2.75 kg). `quantity` is then 1 (one lot to deliver).
   measuredQuantity Decimal?           @map("measured_quantity") @db.Decimal(14, 3)
+  /// «نوع الخدمة» of a multi-department invoice item (src/lib/orders/services.ts):
+  /// EMBROIDERY, DTF, VINYL, SILKSCREEN, SUBLIMATION, DTF_PAPER, VINYL_PAPER,
+  /// GARMENT, READY_PRODUCT, RAW_MATERIAL. Null = item created by the older
+  /// form (kept exactly as it was). Also the key of work-type access.
+  serviceType      String?            @map("service_type") @db.VarChar(40)
+  /// Dynamic specifications as chosen, with label SNAPSHOTS (renaming or
+  /// deactivating an option never changes a saved order). Shape: ItemSpecs.
+  specs            Json?
 
-  order         Order                     @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  department    Department?               @relation(fields: [departmentId], references: [id], onDelete: Restrict)
-  costs         OrderCost[]
+  order              Order                     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  department         Department?               @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  costs              OrderCost[]
   /// Owner's explicit split of THIS item's value across departments (work
   /// shared between departments). Empty = the whole value is its department's.
-  valueShares   OrderGroupValueShare[]
-  operations    OrderGroupOperation[]
+  valueShares        OrderGroupValueShare[]
+  operations         OrderGroupOperation[]
   /// Optional garment-size breakdown; when present, sizes add up to `quantity`.
-  sizes         OrderGroupSize[]
-  workLogs      WorkerWorkLog[]
-  stageProgress ProductionStageProgress[]
-  ready         ProductionReady[]
-  deliveries    Delivery[]
+  sizes              OrderGroupSize[]
+  workLogs           WorkerWorkLog[]
+  stageProgress      ProductionStageProgress[]
+  ready              ProductionReady[]
+  deliveries         Delivery[]
+  placements         OrderItemPlacement[]
+  designLinks        OrderDesignLink[]
+  requirements       MaterialRequirement[]
+  procurements       Procurement[]
+  stockMoves         StockMovement[]
+  workflow           ItemWorkflowStage[]
+  shortages          ItemShortage[]
+  placementHandovers PlacementHandover[]
+  /// Decoration items applied to this (manufactured) item's garments.
+  dependents         ItemDependency[]          @relation("DependencySource")
+  /// The manufactured item whose garments this decoration item works on (null = customer-supplied / independent).
+  dependsOn          ItemDependency?           @relation("DependencyDependent")
 
   @@unique([orderId, position])
   @@index([departmentId])
+  @@index([serviceType])
   @@map("order_groups")
 }
 
@@ -360,6 +420,11 @@ model Department {
   /// Stable code of a seeded department (used only to suggest a department
   /// from the work type). Null for departments the owner adds.
   key         String?  @unique @db.VarChar(40)
+  /// Operational department («القسم التشغيلي») of the five-department model:
+  /// EMBROIDERY, PRINTING, PAPER_PRINTING, MANUFACTURING, POINT_OF_SALE. At
+  /// most one department per kind; null for departments outside the model
+  /// (e.g. «كوفرات»), which keep working as before.
+  kind        String?  @unique @db.VarChar(30)
   name        String   @unique @db.VarChar(80)
   isActive    Boolean  @default(true) @map("is_active")
   sortOrder   Int      @default(0) @map("sort_order")
@@ -391,6 +456,10 @@ model DepartmentMember {
   canViewCollections  Boolean  @default(false) @map("can_view_collections")
   /// PARTNER: see their own settlement (jobs owed by Benuuprint, paid, balance) for this department.
   canViewSettlements  Boolean  @default(false) @map("can_view_settlements")
+  /// Work-type restriction («أنواع الشغل»): empty = every item of the
+  /// department; otherwise only items whose serviceType is listed (e.g. a DTF
+  /// technician: ["DTF"]). A restricted membership never shows money.
+  workTypes           String[] @default([]) @map("work_types")
   grantedById         String   @map("granted_by_id") @db.Uuid
   createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt           DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -468,10 +537,13 @@ model Supplier {
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  createdBy User        @relation("SupplierCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
-  costs     OrderCost[]
+  createdBy    User            @relation("SupplierCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  costs        OrderCost[]
   /// The partner account settled through this supplier record, if any.
-  partner   User?       @relation("PartnerSupplier")
+  partner      User?           @relation("PartnerSupplier")
+  defaultFor   ProductPreset[] @relation("ProductDefaultSupplier")
+  procurements Procurement[]
+  stockMoves   StockMovement[]
 
   @@index([name])
   @@index([phone])
@@ -784,6 +856,9 @@ model ProductionStageProgress {
   /// The design this work was for (items with designs only; older rows are
   /// item-level and stay that way — never reassigned to a design).
   designId         String?        @map("design_id") @db.Uuid
+  /// Multi-department items with placements: the placement this work was for
+  /// (Order Item + Placement + Size). Null on older rows (never invented).
+  placementId      String?        @map("placement_id") @db.Uuid
   idempotencyKey   String         @unique @map("idempotency_key") @db.Uuid
   recordedById     String         @map("recorded_by_id") @db.Uuid
   createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -798,11 +873,13 @@ model ProductionStageProgress {
   requiredOperation OrderGroupOperation @relation(fields: [orderGroupId, operation], references: [groupId, operation], onDelete: Restrict)
   workLog           WorkerWorkLog?      @relation(fields: [workLogId], references: [id], onDelete: Restrict)
   design            OrderGroupDesign?   @relation(fields: [designId], references: [id], onDelete: Restrict)
+  placement         OrderItemPlacement? @relation(fields: [placementId], references: [id], onDelete: Restrict)
   recordedBy        User                @relation("StageRecordedBy", fields: [recordedById], references: [id], onDelete: Restrict)
   voidedBy          User?               @relation("StageVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
 
   @@index([orderId])
   @@index([designId])
+  @@index([placementId])
   @@index([orderGroupSizeId])
   @@index([orderGroupId, operation])
   @@index([workDate])
@@ -859,6 +936,8 @@ model Delivery {
   orderGroup     OrderGroup      @relation(fields: [orderGroupId], references: [id], onDelete: Restrict)
   orderGroupSize OrderGroupSize? @relation(fields: [orderGroupSizeId], references: [id], onDelete: Restrict)
   recordedBy     User            @relation("DeliveryRecordedBy", fields: [recordedById], references: [id], onDelete: Restrict)
+  /// POS fulfilment: the stock movement(s) this delivery deducted.
+  stockMoves     StockMovement[]
   voidedBy       User?           @relation("DeliveryVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
 
   @@index([orderId])
@@ -917,10 +996,13 @@ model OrderGroupSize {
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  orderGroup    OrderGroup                @relation(fields: [orderGroupId], references: [id], onDelete: Cascade)
-  stageProgress ProductionStageProgress[]
-  ready         ProductionReady[]
-  deliveries    Delivery[]
+  orderGroup         OrderGroup                @relation(fields: [orderGroupId], references: [id], onDelete: Cascade)
+  stageProgress      ProductionStageProgress[]
+  ready              ProductionReady[]
+  deliveries         Delivery[]
+  handovers          ItemHandover[]
+  shortages          ItemShortage[]
+  placementHandovers PlacementHandover[]
 
   @@unique([orderGroupId, label])
   @@index([orderGroupId, position])
@@ -1082,16 +1164,39 @@ model OrderGroupValueShare {
 
 /// «منتج جاهز» shortcuts in the order form. Names only: no price, no stock.
 model ProductPreset {
-  id          String   @id @default(uuid(7)) @db.Uuid
-  name        String   @unique @db.VarChar(80)
-  isActive    Boolean  @default(true) @map("is_active")
-  sortOrder   Int      @default(0) @map("sort_order")
-  createdById String?  @map("created_by_id") @db.Uuid
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id                String   @id @default(uuid(7)) @db.Uuid
+  name              String   @unique @db.VarChar(80)
+  isActive          Boolean  @default(true) @map("is_active")
+  sortOrder         Int      @default(0) @map("sort_order")
+  createdById       String?  @map("created_by_id") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  // ── Inventory product (Phase 2): the ONE product catalog (no parallel table) ──
+  /// RAW_MATERIAL | FINISHED_PRODUCT | PRODUCT_FOR_SALE | MADE_TO_ORDER (src/lib/inventory/config.ts)
+  classification    String   @default("PRODUCT_FOR_SALE") @db.VarChar(30)
+  /// Free grouping («خامات طباعة»، «ملابس»، «جرابات / كوفرات»…).
+  category          String?  @db.VarChar(60)
+  /// SALE_UNITS code: decimals for meter / kg / liter, whole numbers for pieces.
+  unit              String   @default("PIECE") @db.VarChar(20)
+  /// STOCK: fulfilled from physical stock only. MADE_TO_ORDER: may be required with zero stock (procurement).
+  availability      String   @default("MADE_TO_ORDER") @db.VarChar(20)
+  /// Applicable size labels (from the SIZE options). Empty = not sized.
+  sizes             String[] @default([])
+  minStock          Decimal? @map("min_stock") @db.Decimal(14, 3)
+  defaultSupplierId String?  @map("default_supplier_id") @db.Uuid
+  /// Paper printing material (DTF_PAPER | VINYL_PAPER): used by paper items and DTF tracking.
+  materialKind      String?  @map("material_kind") @db.VarChar(30)
+  notes             String?  @db.VarChar(500)
 
-  createdBy User? @relation("PresetCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  createdBy       User?                 @relation("PresetCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  defaultSupplier Supplier?             @relation("ProductDefaultSupplier", fields: [defaultSupplierId], references: [id], onDelete: Restrict)
+  balances        StockBalance[]
+  movements       StockMovement[]
+  requirements    MaterialRequirement[]
+  procurements    Procurement[]
 
+  @@index([classification, isActive])
+  @@index([materialKind])
   @@map("product_presets")
 }
 
@@ -1211,4 +1316,477 @@ model MonthlyCloseEvent {
 
   @@index([closeId, createdAt])
   @@map("monthly_close_events")
+}
+
+// ───────────────────────────── Multi-department orders (Phase 1) ─────────────────────────────
+
+/// Configurable choices of the dynamic item forms (thread colours, vinyl
+/// types, DTF passes, fabric, fit, placements, sizes…). Rows are never
+/// deleted: deactivated instead. Orders store label snapshots, so renaming
+/// or deactivating an option never rewrites history.
+model OptionValue {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  /// Category code (src/lib/options/categories.ts), e.g. THREAD_COLOR.
+  category        String   @db.VarChar(40)
+  /// Stable code (seeded: readable, e.g. LEFT_CHEST; user-added: generated).
+  code            String   @db.VarChar(60)
+  labelAr         String   @map("label_ar") @db.VarChar(80)
+  labelEn         String?  @map("label_en") @db.VarChar(80)
+  /// labelAr normalized for duplicate detection (case/space/digit-insensitive).
+  normalizedLabel String   @map("normalized_label") @db.VarChar(80)
+  /// Optional parent option (e.g. a vinyl colour that exists for one vinyl type only).
+  parentId        String?  @map("parent_id") @db.Uuid
+  isActive        Boolean  @default(true) @map("is_active")
+  /// Seeded by a migration (still renameable / deactivatable, code fixed).
+  isSystem        Boolean  @default(false) @map("is_system")
+  sortOrder       Int      @default(0) @map("sort_order")
+  createdById     String?  @map("created_by_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  parent     OptionValue?         @relation("OptionParent", fields: [parentId], references: [id], onDelete: Restrict)
+  children   OptionValue[]        @relation("OptionParent")
+  createdBy  User?                @relation("OptionValueCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  placements OrderItemPlacement[]
+
+  @@unique([category, code])
+  @@index([category, isActive, sortOrder])
+  @@map("option_values")
+}
+
+/// One placement («مكان الشغل») of an invoice item, with a stable id for
+/// future production / delivery tracking by item + placement + size.
+/// `quantity` = garments that get work at this placement (operations, never
+/// extra physical pieces); null = every piece of the item.
+model OrderItemPlacement {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  orderGroupId String   @map("order_group_id") @db.Uuid
+  optionId     String   @map("option_id") @db.Uuid
+  /// Label snapshot at the time of the order.
+  label        String   @db.VarChar(80)
+  labelEn      String?  @map("label_en") @db.VarChar(80)
+  position     Int
+  quantity     Int?
+  notes        String?  @db.VarChar(300)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  orderGroup    OrderGroup                @relation(fields: [orderGroupId], references: [id], onDelete: Cascade)
+  option        OptionValue               @relation(fields: [optionId], references: [id], onDelete: Restrict)
+  /// RESTRICT: a placement with recorded production can't be removed.
+  stageProgress ProductionStageProgress[]
+  shortages     ItemShortage[]
+  handovers     PlacementHandover[]
+
+  @@unique([orderGroupId, optionId])
+  @@index([optionId])
+  @@map("order_item_placements")
+}
+
+/// «أرشيف التصميمات»: an uploaded design / product image / reference file.
+/// Never deleted while referenced: archived (hidden from the picker) instead,
+/// and the file itself is content-addressed and never overwritten.
+model DesignAsset {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  title        String    @db.VarChar(120)
+  /// DESIGN | PRODUCT_IMAGE | REFERENCE | ATTACHMENT
+  kind         String    @db.VarChar(20)
+  customerId   String?   @map("customer_id") @db.Uuid
+  /// Path relative to the upload directory (sha256-based, immutable).
+  storageKey   String    @map("storage_key") @db.VarChar(200)
+  sha256       String    @db.Char(64)
+  mimeType     String    @map("mime_type") @db.VarChar(60)
+  sizeBytes    Int       @map("size_bytes")
+  originalName String    @map("original_name") @db.VarChar(200)
+  notes        String?   @db.VarChar(500)
+  tags         String[]  @default([])
+  uploadedById String    @map("uploaded_by_id") @db.Uuid
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  archivedAt   DateTime? @map("archived_at") @db.Timestamptz(3)
+  archivedById String?   @map("archived_by_id") @db.Uuid
+
+  customer   Customer?         @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  uploadedBy User              @relation("DesignAssetUploadedBy", fields: [uploadedById], references: [id], onDelete: Restrict)
+  archivedBy User?             @relation("DesignAssetArchivedBy", fields: [archivedById], references: [id], onDelete: Restrict)
+  links      OrderDesignLink[]
+
+  @@index([customerId, createdAt])
+  @@index([sha256])
+  @@index([createdAt])
+  @@map("design_assets")
+}
+
+/// A design / image / attachment used by an order (orderGroupId null) or by
+/// one of its invoice items. The asset row is never changed by the link.
+model OrderDesignLink {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  orderId       String   @map("order_id") @db.Uuid
+  orderGroupId  String?  @map("order_group_id") @db.Uuid
+  designAssetId String   @map("design_asset_id") @db.Uuid
+  position      Int      @default(0)
+  createdById   String   @map("created_by_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  order       Order       @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  orderGroup  OrderGroup? @relation(fields: [orderGroupId], references: [id], onDelete: Cascade)
+  designAsset DesignAsset @relation(fields: [designAssetId], references: [id], onDelete: Restrict)
+  createdBy   User        @relation("OrderDesignLinkCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@index([orderGroupId])
+  @@index([designAssetId])
+  @@map("order_design_links")
+}
+
+/// «تعديل الفاتورة» history: one row per saved invoice edit with the full
+/// before / after items and totals, the payments at that moment, who and when.
+model OrderRevision {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  orderId      String   @map("order_id") @db.Uuid
+  /// The order's invoiceVersion AFTER this change.
+  version      Int
+  before       Json
+  after        Json
+  totalBefore  Decimal  @map("total_before") @db.Decimal(12, 2)
+  totalAfter   Decimal  @map("total_after") @db.Decimal(12, 2)
+  /// Valid customer payments when the edit was saved.
+  paidAtChange Decimal  @map("paid_at_change") @db.Decimal(12, 2)
+  reason       String?  @db.VarChar(300)
+  changedById  String   @map("changed_by_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  order     Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  changedBy User  @relation("OrderRevisionBy", fields: [changedById], references: [id], onDelete: Restrict)
+
+  @@unique([orderId, version])
+  @@map("order_revisions")
+}
+
+// ───────────────────────────── Phase 2: inventory, production workflows & delivery ─────────────────────────────
+//
+// Stock is a LEDGER: `stock_movements` (signed, never edited or deleted;
+// corrections are adjustment / reversal movements). `stock_balances` is the
+// running total per product + size, updated in the SAME transaction as each
+// movement under a row lock, with CHECK (on_hand >= 0): it always equals the
+// sum of the product's movements (src/server/services/inventory-service.ts).
+
+/// Current stock per product + size ("" = not sized). Maintained only by the ledger.
+model StockBalance {
+  productId String   @map("product_id") @db.Uuid
+  sizeLabel String   @default("") @map("size_label") @db.VarChar(24)
+  onHand    Decimal  @default(0) @map("on_hand") @db.Decimal(14, 3)
+  /// Held for open order requirements (STOCK products): not available to others.
+  reserved  Decimal  @default(0) @db.Decimal(14, 3)
+  /// Moving weighted average unit cost of what is on hand (null = unknown cost).
+  avgCost   Decimal? @map("avg_cost") @db.Decimal(14, 4)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  product ProductPreset @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@id([productId, sizeLabel])
+  @@map("stock_balances")
+}
+
+/// One stock movement. quantity > 0 adds stock, < 0 removes it.
+model StockMovement {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  productId      String   @map("product_id") @db.Uuid
+  sizeLabel      String   @default("") @map("size_label") @db.VarChar(24)
+  /// OPENING | PURCHASE_RECEIPT | CONSUMPTION | POS_SALE | PRODUCTION_RECEIPT | RETURN | ADJUSTMENT | REVERSAL
+  type           String   @db.VarChar(24)
+  quantity       Decimal  @db.Decimal(14, 3)
+  unit           String   @db.VarChar(20)
+  movementDate   DateTime @map("movement_date") @db.Date
+  /// Cost basis per unit: purchase price (receipts) or moving average (issues). Null = unknown.
+  unitCost       Decimal? @map("unit_cost") @db.Decimal(14, 4)
+  /// |quantity| × unitCost, to the piaster.
+  totalCost      Decimal? @map("total_cost") @db.Decimal(14, 2)
+  orderId        String?  @map("order_id") @db.Uuid
+  orderGroupId   String?  @map("order_group_id") @db.Uuid
+  requirementId  String?  @map("requirement_id") @db.Uuid
+  procurementId  String?  @map("procurement_id") @db.Uuid
+  supplierId     String?  @map("supplier_id") @db.Uuid
+  deliveryId     String?  @map("delivery_id") @db.Uuid
+  /// The movement this one reverses (at most one reversal per movement).
+  reversalOfId   String?  @unique @map("reversal_of_id") @db.Uuid
+  /// Unique business source (e.g. "delivery:<id>:<size>"): the same event can never move stock twice.
+  sourceRef      String?  @unique @map("source_ref") @db.VarChar(160)
+  idempotencyKey String   @unique @map("idempotency_key") @db.Uuid
+  notes          String?  @db.VarChar(500)
+  recordedById   String   @map("recorded_by_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  product     ProductPreset        @relation(fields: [productId], references: [id], onDelete: Restrict)
+  order       Order?               @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  orderGroup  OrderGroup?          @relation(fields: [orderGroupId], references: [id], onDelete: Restrict)
+  requirement MaterialRequirement? @relation(fields: [requirementId], references: [id], onDelete: Restrict)
+  procurement Procurement?         @relation(fields: [procurementId], references: [id], onDelete: Restrict)
+  supplier    Supplier?            @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  delivery    Delivery?            @relation(fields: [deliveryId], references: [id], onDelete: Restrict)
+  reversalOf  StockMovement?       @relation("MovementReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversedBy  StockMovement?       @relation("MovementReversal")
+  recordedBy  User                 @relation("StockMovementBy", fields: [recordedById], references: [id], onDelete: Restrict)
+
+  @@index([productId, sizeLabel, movementDate])
+  @@index([orderId])
+  @@index([orderGroupId])
+  @@index([procurementId])
+  @@index([requirementId])
+  @@index([type, movementDate])
+  @@map("stock_movements")
+}
+
+/// What an order item needs from inventory (a product it sells or a material it uses).
+/// Consumed / received quantities are DERIVED from movements — never typed here.
+model MaterialRequirement {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  orderId      String   @map("order_id") @db.Uuid
+  orderGroupId String   @map("order_group_id") @db.Uuid
+  productId    String   @map("product_id") @db.Uuid
+  sizeLabel    String   @default("") @map("size_label") @db.VarChar(24)
+  /// PRODUCT (sold as is: POS) | MATERIAL (used to make the item: paper)
+  purpose      String   @db.VarChar(20)
+  required     Decimal  @db.Decimal(14, 3)
+  /// Part of the required quantity held from stock (STOCK products / available materials).
+  reserved     Decimal  @default(0) @db.Decimal(14, 3)
+  /// OPEN | CANCELLED (order cancelled / item removed — consumed movements stay)
+  status       String   @default("OPEN") @db.VarChar(20)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  order        Order           @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  orderGroup   OrderGroup      @relation(fields: [orderGroupId], references: [id], onDelete: Restrict)
+  product      ProductPreset   @relation(fields: [productId], references: [id], onDelete: Restrict)
+  movements    StockMovement[]
+  procurements Procurement[]
+
+  @@unique([orderGroupId, productId, sizeLabel])
+  @@index([orderId])
+  @@index([productId, status])
+  @@map("material_requirements")
+}
+
+/// A purchase from a supplier («طلب شراء»). It becomes a supplier OBLIGATION only
+/// as goods are RECEIVED (receipt movements × unit cost) — never on order alone.
+model Procurement {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  productId      String    @map("product_id") @db.Uuid
+  sizeLabel      String    @default("") @map("size_label") @db.VarChar(24)
+  supplierId     String?   @map("supplier_id") @db.Uuid
+  requirementId  String?   @map("requirement_id") @db.Uuid
+  orderId        String?   @map("order_id") @db.Uuid
+  orderGroupId   String?   @map("order_group_id") @db.Uuid
+  orderedQty     Decimal   @map("ordered_qty") @db.Decimal(14, 3)
+  unitCost       Decimal   @map("unit_cost") @db.Decimal(14, 4)
+  /// ORDERED | CANCELLED (received quantity and status come from receipts)
+  status         String    @default("ORDERED") @db.VarChar(20)
+  notes          String?   @db.VarChar(500)
+  idempotencyKey String    @unique @map("idempotency_key") @db.Uuid
+  createdById    String    @map("created_by_id") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  cancelledAt    DateTime? @map("cancelled_at") @db.Timestamptz(3)
+  cancelledById  String?   @map("cancelled_by_id") @db.Uuid
+  cancelReason   String?   @map("cancel_reason") @db.VarChar(300)
+
+  product     ProductPreset        @relation(fields: [productId], references: [id], onDelete: Restrict)
+  supplier    Supplier?            @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  requirement MaterialRequirement? @relation(fields: [requirementId], references: [id], onDelete: Restrict)
+  order       Order?               @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  orderGroup  OrderGroup?          @relation(fields: [orderGroupId], references: [id], onDelete: Restrict)
+  createdBy   User                 @relation("ProcurementBy", fields: [createdById], references: [id], onDelete: Restrict)
+  cancelledBy User?                @relation("ProcurementCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict)
+  receipts    StockMovement[]
+
+  @@index([productId, status])
+  @@index([supplierId])
+  @@index([orderId])
+  @@map("procurements")
+}
+
+/// A production workflow template per service («مراحل الإنتاج»). Editing it
+/// never changes items already created: they keep their own stage copies.
+model WorkflowTemplate {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  serviceType String   @unique @map("service_type") @db.VarChar(40)
+  name        String   @db.VarChar(80)
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  stages WorkflowTemplateStage[]
+
+  @@map("workflow_templates")
+}
+
+model WorkflowTemplateStage {
+  id                 String   @id @default(uuid(7)) @db.Uuid
+  templateId         String   @map("template_id") @db.Uuid
+  code               String   @db.VarChar(40)
+  label              String   @db.VarChar(80)
+  position           Int
+  isActive           Boolean  @default(true) @map("is_active")
+  /// Must be completed before production can be registered on the item.
+  beforeProduction   Boolean  @default(false) @map("before_production")
+  /// Only for items whose garments are handed to decoration items.
+  onlyWithDependents Boolean  @default(false) @map("only_with_dependents")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  template  WorkflowTemplate    @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  instances ItemWorkflowStage[]
+
+  @@unique([templateId, code])
+  @@index([templateId, position])
+  @@map("workflow_template_stages")
+}
+
+/// One stage of ONE order item's own workflow (a snapshot of the template stage).
+model ItemWorkflowStage {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  orderGroupId     String    @map("order_group_id") @db.Uuid
+  templateStageId  String?   @map("template_stage_id") @db.Uuid
+  code             String    @db.VarChar(40)
+  label            String    @db.VarChar(80)
+  position         Int
+  beforeProduction Boolean   @default(false) @map("before_production")
+  /// PENDING | IN_PROGRESS | COMPLETED
+  status           String    @default("PENDING") @db.VarChar(20)
+  startedAt        DateTime? @map("started_at") @db.Timestamptz(3)
+  startedById      String?   @map("started_by_id") @db.Uuid
+  completedAt      DateTime? @map("completed_at") @db.Timestamptz(3)
+  completedById    String?   @map("completed_by_id") @db.Uuid
+  notes            String?   @db.VarChar(500)
+  /// Design archive files attached to this stage (photos of the work).
+  attachmentIds    String[]  @default([]) @map("attachment_ids")
+  /// Bumped on every change (optimistic concurrency).
+  version          Int       @default(0)
+
+  orderGroup    OrderGroup             @relation(fields: [orderGroupId], references: [id], onDelete: Cascade)
+  templateStage WorkflowTemplateStage? @relation(fields: [templateStageId], references: [id], onDelete: Restrict)
+  startedBy     User?                  @relation("StageStartedBy", fields: [startedById], references: [id], onDelete: Restrict)
+  completedBy   User?                  @relation("StageCompletedBy", fields: [completedById], references: [id], onDelete: Restrict)
+  events        ItemWorkflowEvent[]
+
+  @@unique([orderGroupId, position])
+  @@map("item_workflow_stages")
+}
+
+/// Status history of an item stage (never edited).
+model ItemWorkflowEvent {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  stageId    String   @map("stage_id") @db.Uuid
+  fromStatus String   @map("from_status") @db.VarChar(20)
+  toStatus   String   @map("to_status") @db.VarChar(20)
+  notes      String?  @db.VarChar(500)
+  byId       String   @map("by_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  stage ItemWorkflowStage @relation(fields: [stageId], references: [id], onDelete: Cascade)
+  by    User              @relation("WorkflowEventBy", fields: [byId], references: [id], onDelete: Restrict)
+
+  @@index([stageId, createdAt])
+  @@map("item_workflow_events")
+}
+
+/// «الشغل على قطع بند»: a decoration item (embroidery / printing…) works on the
+/// garments of a manufactured item of the SAME order. Set explicitly, never inferred.
+model ItemDependency {
+  id               String   @id @default(uuid(7)) @db.Uuid
+  orderId          String   @map("order_id") @db.Uuid
+  sourceGroupId    String   @map("source_group_id") @db.Uuid
+  dependentGroupId String   @unique @map("dependent_group_id") @db.Uuid
+  createdById      String   @map("created_by_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  order     Order          @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  source    OrderGroup     @relation("DependencySource", fields: [sourceGroupId], references: [id], onDelete: Restrict)
+  dependent OrderGroup     @relation("DependencyDependent", fields: [dependentGroupId], references: [id], onDelete: Cascade)
+  createdBy User           @relation("DependencyBy", fields: [createdById], references: [id], onDelete: Restrict)
+  handovers ItemHandover[]
+
+  @@index([sourceGroupId])
+  @@map("item_dependencies")
+}
+
+/// Garments handed from the manufacturing item to a decoration item (partial handovers allowed).
+model ItemHandover {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  dependencyId   String    @map("dependency_id") @db.Uuid
+  /// The SOURCE item's size (sized items); the decoration item's size has the same label.
+  sourceSizeId   String?   @map("source_size_id") @db.Uuid
+  quantity       Int
+  handedAt       DateTime  @map("handed_at") @db.Date
+  notes          String?   @db.VarChar(500)
+  idempotencyKey String    @unique @map("idempotency_key") @db.Uuid
+  recordedById   String    @map("recorded_by_id") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  voidedAt       DateTime? @map("voided_at") @db.Timestamptz(3)
+  voidedById     String?   @map("voided_by_id") @db.Uuid
+  voidReason     String?   @map("void_reason") @db.VarChar(300)
+
+  dependency ItemDependency  @relation(fields: [dependencyId], references: [id], onDelete: Restrict)
+  sourceSize OrderGroupSize? @relation(fields: [sourceSizeId], references: [id], onDelete: Restrict)
+  recordedBy User            @relation("HandoverBy", fields: [recordedById], references: [id], onDelete: Restrict)
+  voidedBy   User?           @relation("HandoverVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
+
+  @@index([dependencyId])
+  @@map("item_handovers")
+}
+
+/// A declared shortage («عجز»): pieces that won't be produced. Informational —
+/// it never reduces the invoiced quantity or marks anything delivered.
+model ItemShortage {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  orderGroupId     String    @map("order_group_id") @db.Uuid
+  orderGroupSizeId String?   @map("order_group_size_id") @db.Uuid
+  placementId      String?   @map("placement_id") @db.Uuid
+  quantity         Int
+  reason           String    @db.VarChar(300)
+  recordedById     String    @map("recorded_by_id") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  voidedAt         DateTime? @map("voided_at") @db.Timestamptz(3)
+  voidedById       String?   @map("voided_by_id") @db.Uuid
+  voidReason       String?   @map("void_reason") @db.VarChar(300)
+
+  orderGroup     OrderGroup          @relation(fields: [orderGroupId], references: [id], onDelete: Restrict)
+  orderGroupSize OrderGroupSize?     @relation(fields: [orderGroupSizeId], references: [id], onDelete: Restrict)
+  placement      OrderItemPlacement? @relation(fields: [placementId], references: [id], onDelete: Restrict)
+  recordedBy     User                @relation("ShortageBy", fields: [recordedById], references: [id], onDelete: Restrict)
+  voidedBy       User?               @relation("ShortageVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
+
+  @@index([orderGroupId])
+  @@map("item_shortages")
+}
+
+/// «تسليم مكان»: the work of ONE placement (of one size) handed over — to the
+/// next department, or delivered as placement work — independent of other
+/// placements. NOT a physical customer delivery: it never counts garments,
+/// never completes the order, never sets its delivery date or starts the
+/// payment countdown (those come only from `deliveries`).
+model PlacementHandover {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  orderId          String    @map("order_id") @db.Uuid
+  orderGroupId     String    @map("order_group_id") @db.Uuid
+  placementId      String    @map("placement_id") @db.Uuid
+  orderGroupSizeId String?   @map("order_group_size_id") @db.Uuid
+  quantity         Int
+  handedAt         DateTime  @map("handed_at") @db.Date
+  notes            String?   @db.VarChar(500)
+  idempotencyKey   String    @unique @map("idempotency_key") @db.Uuid
+  recordedById     String    @map("recorded_by_id") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  voidedAt         DateTime? @map("voided_at") @db.Timestamptz(3)
+  voidedById       String?   @map("voided_by_id") @db.Uuid
+  voidReason       String?   @map("void_reason") @db.VarChar(300)
+
+  order          Order              @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  orderGroup     OrderGroup         @relation(fields: [orderGroupId], references: [id], onDelete: Restrict)
+  placement      OrderItemPlacement @relation(fields: [placementId], references: [id], onDelete: Restrict)
+  orderGroupSize OrderGroupSize?    @relation(fields: [orderGroupSizeId], references: [id], onDelete: Restrict)
+  recordedBy     User               @relation("PlacementHandoverBy", fields: [recordedById], references: [id], onDelete: Restrict)
+  voidedBy       User?              @relation("PlacementHandoverVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@index([orderGroupId, placementId])
+  @@map("placement_handovers")
 }

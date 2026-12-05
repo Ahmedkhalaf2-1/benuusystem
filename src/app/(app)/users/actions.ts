@@ -5,7 +5,16 @@ import { toActionResult, type ActionResult } from "@/lib/actions";
 import { requireUser } from "@/lib/auth/current-user";
 import { prisma } from "@/lib/db/prisma";
 import { linkPartnerSupplier } from "@/server/services/partner-settlement-service";
-import { createStaffAccount, resetStaffPassword, revokeStaffSessions, setStaffActive, updateStaffPermissions } from "@/server/services/staff-access-service";
+import { applyRoleTemplate, createStaffAccount, resetStaffPassword, revokeStaffSessions, setStaffActive, updateStaffPermissions } from "@/server/services/staff-access-service";
+
+/** Owner: apply a role template (company permissions only — never department access). */
+export async function applyRoleTemplateAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {
+  const user = await requireUser();
+  const userId = String(formData.get("userId") ?? "");
+  const failure = await toActionResult(() => applyRoleTemplate(prisma, user, { userId, template: formData.get("template"), expectedVersion: Number(formData.get("expectedVersion")) }));
+  if (failure) return failure;
+  redirect(`/users/${userId}?saved=permissions`);
+}
 
 /** Owner: save a staff account's permissions (the service checks owner, self-edit and version). */
 export async function updatePermissionsAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {

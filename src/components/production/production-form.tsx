@@ -19,11 +19,15 @@ const READY = "READY" as const;
 /** "READY", an item-level operation ("op:DTF", older items) or a design ("design:<id>"). */
 type Step = string;
 
-type StepInfo = { kind: "ready" } | { kind: "op"; op: PrintOperation } | { kind: "design"; design: GroupProgress["designs"][number] };
+type StepInfo = { kind: "ready" } | { kind: "op"; op: PrintOperation } | { kind: "design"; design: GroupProgress["designs"][number] } | { kind: "placement"; placement: GroupProgress["placements"][number] };
 
 function stepInfo(g: GroupProgress | undefined, step: Step): StepInfo | null {
   if (!g || step === "") return null;
   if (step === READY) return { kind: "ready" };
+  if (step.startsWith("placement:")) {
+    const placement = g.placements.find((p) => p.id === step.slice(10));
+    return placement ? { kind: "placement", placement } : null;
+  }
   if (step.startsWith("design:")) {
     const design = g.designs.find((d) => d.id === step.slice(7));
     return design ? { kind: "design", design } : null;
@@ -32,8 +36,10 @@ function stepInfo(g: GroupProgress | undefined, step: Step): StepInfo | null {
 }
 
 /** Same rules as the server: one full-coverage step can also mark pieces ready; several need a confirmation. */
-const singleStep = (g: GroupProgress) => (g.designs.length > 0 ? g.designs.length === 1 && g.designs[0]!.quantity >= g.quantity : g.operations.length === 1);
-const needsConfirm = (g: GroupProgress) => (g.designs.length > 0 ? g.designs.length > 1 || g.designs.some((d) => d.quantity < g.quantity) : g.operations.length > 1);
+const singleStep = (g: GroupProgress) =>
+  g.placements.length > 0 ? g.placements.length === 1 && g.placements[0]!.quantity >= g.quantity : g.designs.length > 0 ? g.designs.length === 1 && g.designs[0]!.quantity >= g.quantity : g.operations.length === 1;
+const needsConfirm = (g: GroupProgress) =>
+  g.placements.length > 0 ? g.placements.length > 1 || g.placements.some((p) => p.quantity < g.quantity) : g.designs.length > 0 ? g.designs.length > 1 || g.designs.some((d) => d.quantity < g.quantity) : g.operations.length > 1;
 
 /** "تسجيل إنتاج": which step finished how many pieces — or which pieces are ready. */
 /** `departmentId`: recorded from a department view (membership-authorized; that department's items only). */
@@ -45,6 +51,7 @@ export function ProductionForm({ orderId, unit, groups, today, departmentId }: {
   const group = groups.find((g) => g.id === groupId);
   const defaultStep = (g?: GroupProgress): Step => {
     if (!g) return "";
+    if (g.placements.length > 0) return g.placements.length === 1 ? `placement:${g.placements[0]!.id}` : "";
     if (g.designs.length > 0) return g.designs.length === 1 ? `design:${g.designs[0]!.id}` : "";
     return g.operations.length === 0 ? READY : g.operations.length === 1 ? `op:${g.operations[0]!}` : "";
   };
@@ -92,8 +99,9 @@ export function ProductionForm({ orderId, unit, groups, today, departmentId }: {
               orderId,
               orderGroupId: group.id,
               idempotencyKey: requestId,
-              operation: info.kind === "design" ? info.design.operation : info.op,
+              operation: info.kind === "design" ? info.design.operation : info.kind === "placement" ? group.operations[0]! : info.op,
               ...(info.kind === "design" ? { designId: info.design.id } : {}),
+              ...(info.kind === "placement" ? { placementId: info.placement.id } : {}),
               ...(sized ? { sizes: sizeLines(sizeValues) } : { quantity }),
               workDate: date,
               notes,
@@ -109,8 +117,11 @@ export function ProductionForm({ orderId, unit, groups, today, departmentId }: {
   }
 
   const multiStep = group ? needsConfirm(group) : false;
-  const doneOf = (c: GroupProgress | GroupProgress["sizes"][number], i: StepInfo) => (i.kind === "design" ? (c.design[i.design.id] ?? 0) : i.kind === "op" ? (c.stage[i.op] ?? 0) : c.ready);
-  const leftForStep = !group || !info ? 0 : info.kind === "ready" ? Math.max(0, group.maxReady - group.ready) : (info.kind === "design" ? info.design.quantity : group.quantity) - doneOf(group, info);
+  const doneOf = (c: GroupProgress | GroupProgress["sizes"][number], i: StepInfo) =>
+    i.kind === "design" ? (c.design[i.design.id] ?? 0) : i.kind === "placement" ? (c.placement[i.placement.id] ?? 0) : i.kind === "op" ? (c.stage[i.op] ?? 0) : c.ready;
+  const stepTotal = (g: GroupProgress, i: StepInfo) => (i.kind === "design" ? i.design.quantity : i.kind === "placement" ? i.placement.quantity : g.quantity);
+  const capOf = (g: GroupProgress, i: StepInfo) => (g.dependency && i.kind !== "ready" ? Math.min(stepTotal(g, i), g.received) : stepTotal(g, i));
+  const leftForStep = !group || !info ? 0 : info.kind === "ready" ? Math.max(0, group.maxReady - group.ready) : Math.max(0, capOf(group, info) - doneOf(group, info));
   const bar = (label: string, done: number, total: number, tone: "blue" | "teal", note?: string) => (
     <div key={label}>
       <div className="flex items-baseline justify-between text-sm">
@@ -133,7 +144,7 @@ export function ProductionForm({ orderId, unit, groups, today, departmentId }: {
           <ChoiceCards
             label="البند"
             columns={2}
-            options={groups.map((g) => ({ value: g.id, label: `${g.label}: ${formatNumber(g.quantity)} ${u} — ${g.designs.length > 0 ? g.designs.map((d) => d.label).join(" + ") : g.description}` }))}
+            options={groups.map((g) => ({ value: g.id, label: `${g.label}: ${formatNumber(g.quantity)} ${u} — ${g.placements.length > 0 ? g.placements.map((p) => p.label).join(" + ") : g.designs.length > 0 ? g.designs.map((d) => d.label).join(" + ") : g.description}` }))}
             value={groupId}
             onChange={chooseGroup}
             error={errors.orderGroupId}
@@ -141,11 +152,19 @@ export function ProductionForm({ orderId, unit, groups, today, departmentId }: {
         </FlowCard>
       )}
 
+      {group && group.blocking.length > 0 && (
+        <p className="rounded-2xl bg-amber-soft p-3.5 text-sm font-medium text-amber-ink" role="alert" data-testid="workflow-blocking">
+          لازم تخلص مراحل التجهيز الأول: {group.blocking.join("، ")} — من كارت «مراحل الإنتاج» في صفحة الأوردر.
+        </p>
+      )}
       {group && (
         <>
           <FlowCard title="وصلنا لفين" icon={Gauge} hue="blue">
             <div className="space-y-3">
-              {group.designs.length > 0
+              {group.dependency && bar("قطع مستلمة من بند التصنيع", group.received, group.quantity, "teal", "الإنتاج هنا مينفعش يزيد عن القطع المستلمة")}
+              {group.placements.length > 0
+                ? group.placements.map((p) => bar(p.label, group.placement[p.id] ?? 0, p.quantity, "blue"))
+                : group.designs.length > 0
                 ? group.designs.map((d) => bar(`${d.label} — ${OPERATION_LABELS[d.operation]}`, group.design[d.id] ?? 0, d.quantity, "blue"))
                 : group.operations.map((op) => bar(OPERATION_LABELS[op], group.stage[op] ?? 0, group.quantity, "blue"))}
               {bar(
@@ -163,7 +182,9 @@ export function ProductionForm({ orderId, unit, groups, today, departmentId }: {
               <ChoiceCards
                 label="إيه اللي خلص؟"
                 options={[
-                  ...(group.designs.length > 0
+                  ...(group.placements.length > 0
+                    ? group.placements.map((p) => ({ value: `placement:${p.id}`, label: `${p.label} (${formatNumber(p.quantity)} ${u})` }))
+                    : group.designs.length > 0
                     ? group.designs.map((d) => ({ value: `design:${d.id}`, label: `${d.label} — ${OPERATION_LABELS[d.operation]}${placementsText(d.placements, d.customPlacements) ? ` (${placementsText(d.placements, d.customPlacements)})` : ""}` }))
                     : group.operations.map((op) => ({ value: `op:${op}`, label: `مرحلة ${OPERATION_LABELS[op]}` }))),
                   { value: READY, label: "جاهز للتسليم" },
@@ -173,7 +194,7 @@ export function ProductionForm({ orderId, unit, groups, today, departmentId }: {
                   setStep(s);
                   setErrors({});
                 }}
-                error={errors.step ?? errors.operation}
+                error={errors.step ?? errors.operation ?? errors.placementId ?? errors.workflow}
               />
 
               {sized && info ? (
@@ -186,8 +207,8 @@ export function ProductionForm({ orderId, unit, groups, today, departmentId }: {
                       hint:
                         info.kind === "ready"
                           ? `جاهز ${formatNumber(s.ready)} من ${formatNumber(s.quantity)} · ممكن لحد ${formatNumber(Math.max(0, s.maxReady - s.ready))}`
-                          : `${info.kind === "design" ? info.design.label : OPERATION_LABELS[info.op]}: ${formatNumber(doneOf(s, info))} من ${formatNumber(s.quantity)}`,
-                      max: info.kind === "ready" ? Math.max(0, s.maxReady - s.ready) : Math.max(0, s.quantity - doneOf(s, info)),
+                          : `${info.kind === "design" ? info.design.label : info.kind === "placement" ? info.placement.label : OPERATION_LABELS[info.op]}: ${formatNumber(doneOf(s, info))} من ${formatNumber(s.quantity)}${group.dependency ? ` · مستلم ${formatNumber(s.received)}` : ""}`,
+                      max: info.kind === "ready" ? Math.max(0, s.maxReady - s.ready) : Math.max(0, (group.dependency ? Math.min(s.quantity, s.received) : s.quantity) - doneOf(s, info)),
                     }))}
                     values={sizeValues}
                     onChange={(v) => {
@@ -239,7 +260,7 @@ export function ProductionForm({ orderId, unit, groups, today, departmentId }: {
                 <div data-error={errors.confirmAllOperations ? "true" : undefined}>
                   <label className="flex min-h-13 cursor-pointer items-start gap-3 rounded-2xl bg-amber-soft px-3.5 py-3 text-[0.95rem] font-medium text-amber-ink">
                     <input type="checkbox" checked={confirmAll} onChange={(e) => setConfirmAll(e.target.checked)} className="mt-0.5 size-5 accent-[var(--warning)]" />
-                    <span>متأكد إن نفس القطع دي خلصت كل الشغل المطلوب لها: {group.designs.length > 0 ? group.designs.map((d) => d.label).join(" + ") : group.description}</span>
+                    <span>متأكد إن نفس القطع دي خلصت كل الشغل المطلوب لها: {group.placements.length > 0 ? group.placements.map((p) => p.label).join(" + ") : group.designs.length > 0 ? group.designs.map((d) => d.label).join(" + ") : group.description}</span>
                   </label>
                   {errors.confirmAllOperations && <p className="mt-1 text-sm text-red">{errors.confirmAllOperations}</p>}
                 </div>

@@ -1,3 +1,4 @@
+import { decimalToMilli, formatStock, MOVEMENT_LABELS, type MovementType } from "@/lib/inventory/config";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -87,6 +88,25 @@ export default async function OrderCostsPage(props: PageProps<"/costs/orders/[id
           <dd className="tabular font-display font-semibold text-success-ink">{formatMoneyString(ws.totals.paid)}</dd>
         </div>
       </dl>
+
+      {ws.inventory.lines.length > 0 && (
+        <section className="rounded-2xl border border-line bg-surface p-4" data-testid="inventory-costs">
+          <h2 className="font-display font-semibold">خامات ومنتجات من المخزن — {formatMoneyString(ws.inventory.total)}</h2>
+          <p className="mb-2 text-xs text-graphite">محسوبة بالفعل من حركات المخزن بتكلفة يوم الصرف — متسجلهاش تاني كتكلفة يدوي.{ws.inventory.unknownCost > 0 && ` (${ws.inventory.unknownCost} حركة من غير تكلفة معروفة)`}</p>
+          <ul className="divide-y divide-hairline text-sm">
+            {ws.inventory.lines.map((l) => (
+              <li key={l.movementId} className="flex justify-between gap-2 py-1.5">
+                <span>
+                  {/* Stock leaves on consumption (negative movement): shown as the amount used; a reversal/return shows negative. */}
+                  {l.product} · {formatStock(-decimalToMilli(l.quantity), l.unit)} · {MOVEMENT_LABELS[l.type as MovementType] ?? l.type}
+                  {l.itemLabel ? ` · ${l.itemLabel}` : ""}
+                </span>
+                <span className="tabular">{l.totalCost ? formatMoneyString(l.totalCost) : "—"}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <FlowCard title="التكاليف والخامات" icon={ReceiptText}>
         {ws.entries.length === 0 ? (

@@ -111,7 +111,7 @@ describe.skipIf(!hasTestDatabase)("departments & partners (PostgreSQL)", () => {
   // ─── Departments ───
 
   it("seeds four departments; the owner adds, renames and deactivates them (audited); nobody else can", async () => {
-    expect((await db.department.findMany({ orderBy: { sortOrder: "asc" }, select: { name: true } })).map((d) => d.name)).toEqual(["تطريز", "كوفرات", "طباعة", "ملابس / منتج كامل"]);
+    expect((await db.department.findMany({ orderBy: { sortOrder: "asc" }, select: { name: true } })).map((d) => d.name)).toEqual(["تطريز", "كوفرات", "طباعة", "ملابس / منتج كامل", "طباعة الورق", "نقاط البيع"]);
     const { departmentId } = await createDepartment(db, owner, { name: "  هدايا  " });
     await expect(createDepartment(db, owner, { name: "هدايا" })).rejects.toMatchObject({ fieldErrors: { name: ["في قسم بنفس الاسم"] } });
     await updateDepartment(db, owner, { departmentId, name: "هدايا ومطبوعات", isActive: false });
@@ -333,7 +333,7 @@ describe.skipIf(!hasTestDatabase)("departments & partners (PostgreSQL)", () => {
 
     const o = await getDepartmentsOverview(db, owner);
     const byName = Object.fromEntries(o.departments.map((d) => [d.name, d.stats.money!.workValue]));
-    expect(byName).toEqual({ "تطريز": "10000.00", "كوفرات": "2250.00", "طباعة": "18000.00", "ملابس / منتج كامل": "0.00" });
+    expect(byName).toEqual({ "تطريز": "10000.00", "كوفرات": "2250.00", "طباعة": "18000.00", "ملابس / منتج كامل": "0.00", "طباعة الورق": "0.00", "نقاط البيع": "0.00" });
     expect(o.unallocated).toEqual({ value: "0.00", collected: "0.00" });
     expect(o.totals).toMatchObject({ departmentsValue: "30250.00", ordersTotal: "30250.00", valueBalanced: true, collectionsBalanced: true });
     expect(o.departments.find((d) => d.name === "تطريز")!.stats.orders).toEqual({ total: 2, active: 1, completed: 0, cancelled: 1 });
@@ -384,7 +384,8 @@ describe.skipIf(!hasTestDatabase)("departments & partners (PostgreSQL)", () => {
   it("the owner sees every department; a staff member with a membership gets only that department", async () => {
     const { orderId } = await createOrder(db, owner, payload());
     for (const id of Object.values(dept)) await getDepartmentDashboard(db, owner, id);
-    expect((await listMyDepartments(db, owner)).length).toBe(4);
+    // The four Phase 2 departments + «طباعة الورق» and «نقاط البيع» (multi-department migration).
+    expect((await listMyDepartments(db, owner)).length).toBe(6);
     expect((await getDepartmentOrder(db, owner, dept.PRINTING, orderId)).items.map((i) => i.label)).toEqual(["تيشيرت مطبوع"]);
 
     await expect(getDepartmentDashboard(db, staff, dept.PRINTING)).rejects.toMatchObject({ code: "NOT_FOUND" });

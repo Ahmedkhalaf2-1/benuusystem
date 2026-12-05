@@ -88,6 +88,31 @@ export const AUDIT_ACTIONS = {
   RECURRING_EXPENSE_UPDATED: "RECURRING_EXPENSE_UPDATED",
   /** The month's fixed expenses were generated from the recurring templates. */
   FIXED_EXPENSES_GENERATED: "FIXED_EXPENSES_GENERATED",
+  /** A configurable choice was added («+» or settings) / renamed / (de)activated. */
+  OPTION_CREATED: "OPTION_CREATED",
+  OPTION_UPDATED: "OPTION_UPDATED",
+  /** Design archive. */
+  DESIGN_UPLOADED: "DESIGN_UPLOADED",
+  DESIGN_UPDATED: "DESIGN_UPDATED",
+  /** «تعديل الفاتورة»: items / prices of an order changed (full before/after in order_revisions). */
+  INVOICE_EDITED: "INVOICE_EDITED",
+  /** Inventory (Phase 2). Every stock change is one STOCK_MOVEMENT_RECORDED. */
+  INVENTORY_PRODUCT_CREATED: "INVENTORY_PRODUCT_CREATED",
+  INVENTORY_PRODUCT_UPDATED: "INVENTORY_PRODUCT_UPDATED",
+  STOCK_MOVEMENT_RECORDED: "STOCK_MOVEMENT_RECORDED",
+  PROCUREMENT_CREATED: "PROCUREMENT_CREATED",
+  PROCUREMENT_CANCELLED: "PROCUREMENT_CANCELLED",
+  /** Production workflows, dependencies, handovers, shortages. */
+  WORKFLOW_TEMPLATE_UPDATED: "WORKFLOW_TEMPLATE_UPDATED",
+  WORKFLOW_STAGE_CHANGED: "WORKFLOW_STAGE_CHANGED",
+  ITEM_DEPENDENCY_SET: "ITEM_DEPENDENCY_SET",
+  HANDOVER_RECORDED: "HANDOVER_RECORDED",
+  HANDOVER_VOIDED: "HANDOVER_VOIDED",
+  SHORTAGE_RECORDED: "SHORTAGE_RECORDED",
+  SHORTAGE_VOIDED: "SHORTAGE_VOIDED",
+  /** A placement's work handed over (internal; never a customer delivery). */
+  PLACEMENT_HANDOVER_RECORDED: "PLACEMENT_HANDOVER_RECORDED",
+  PLACEMENT_HANDOVER_VOIDED: "PLACEMENT_HANDOVER_VOIDED",
 } as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];

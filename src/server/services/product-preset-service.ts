@@ -3,6 +3,7 @@ import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { assertPermission, hasPermission, isOwner } from "@/lib/auth/permissions";
 import type { DbClient } from "@/lib/db/prisma";
 import { AppError } from "@/lib/errors";
+import { decimalToMilli, milliToString } from "@/lib/inventory/config";
 import type { Actor } from "./actor";
 import { AUDIT_ACTIONS, recordAudit } from "./audit-service";
 import { cmToMm, isWorkKind, WORK_KIND_CONFIG, type WorkKind } from "@/lib/orders/work-kinds";
@@ -29,6 +30,32 @@ export async function listActivePresetNames(db: DbClient, actor: Actor): Promise
   if (!hasPermission(actor, "orders:create") && !hasPermission(actor, "orders:edit")) throw new AppError("FORBIDDEN");
   const rows = await db.productPreset.findMany({ where: { isActive: true }, orderBy: [{ sortOrder: "asc" }, { name: "asc" }], select: { name: true } });
   return rows.map((r) => r.name);
+}
+
+export type ProductOption = { id: string; name: string; unit: string; sizes: string[]; availability: string; classification: string; materialKind: string | null; available: Record<string, string> };
+
+/**
+ * Active inventory products for order items (POS products, paper materials):
+ * unit, sizes, availability mode and AVAILABLE quantity per size (stock
+ * quantities only — never costs). For whoever creates / edits orders.
+ */
+export async function listActiveProducts(db: DbClient, actor: Actor): Promise<ProductOption[]> {
+  if (!hasPermission(actor, "orders:create") && !hasPermission(actor, "orders:edit")) throw new AppError("FORBIDDEN");
+  const rows = await db.productPreset.findMany({
+    where: { isActive: true },
+    orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+    select: { id: true, name: true, unit: true, sizes: true, availability: true, classification: true, materialKind: true, balances: { select: { sizeLabel: true, onHand: true, reserved: true } } },
+  });
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    unit: r.unit,
+    sizes: r.sizes,
+    availability: r.availability,
+    classification: r.classification,
+    materialKind: r.materialKind,
+    available: Object.fromEntries(r.balances.map((b) => [b.sizeLabel, milliToString(decimalToMilli(b.onHand) - decimalToMilli(b.reserved))])),
+  }));
 }
 
 export async function listPresetsForAdmin(db: DbClient, actor: Actor) {

@@ -32,6 +32,8 @@ import { cn } from "@/lib/utils";
 import { getOrderCosts } from "@/server/services/cost-service";
 import { getOrderLabor } from "@/server/services/labor-service";
 import { getOrderProduction } from "@/server/services/production-service";
+import { getOrderOperations } from "@/server/services/production-flow-service";
+import { DimensionChips, ItemOperationsCard } from "@/components/production/order-operations";
 import { getOrderDetails } from "@/server/services/order-service";
 import { getOrderContributions } from "@/server/services/reports-service";
 import { Caveat, WARNING_LABELS } from "@/components/reports/report-ui";
@@ -80,6 +82,7 @@ export default async function OrderDetailsPage(props: PageProps<"/orders/[id]">)
   const labor = hasPermission(user, "labor:view") ? await getOrderLabor(prisma, user, order.id) : null;
   // Each block below is loaded only with its own permission; nothing hidden is fetched.
   const production = hasPermission(user, "production:view") || hasPermission(user, "deliveries:view") ? await getOrderProduction(prisma, user, order.id) : null;
+  const operations = hasPermission(user, "production:view") ? await getOrderOperations(prisma, user, order.id) : null;
   const contribution = hasPermission(user, "finance:reports") ? (await getOrderContributions(prisma, user, { orderIds: [order.id] }))[0] : undefined;
   const access = hasPermission(user, "orders:manage-access") ? await getOrderAccess(prisma, user, order.id) : null;
   const assignable = access ? await listAssignableStaff(prisma, user) : [];
@@ -159,6 +162,7 @@ export default async function OrderDetailsPage(props: PageProps<"/orders/[id]">)
               <div className="flex items-start gap-2">
                 <span dir="ltr" className="tabular inline-flex h-7 items-center rounded-full bg-panel-2 px-2.5 font-display text-xs font-semibold ring-1 ring-panel-line">
                   {formatOrderNumber(order.number)}
+                  {order.code && <span className="ms-1.5 opacity-80">{order.code}</span>}
                 </span>
                 <StatusBadge status={order.status} overdue={order.overdue} partlyDelivered={partlyDelivered} onDark />
                 {canEdit && (
@@ -167,7 +171,7 @@ export default async function OrderDetailsPage(props: PageProps<"/orders/[id]">)
                     className="ms-auto inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-panel-2 px-3 text-xs font-semibold whitespace-nowrap ring-1 ring-panel-line hover:bg-panel-line"
                   >
                     <Pencil className="size-3.5" aria-hidden="true" />
-                    تعديل الأوردر
+                    {order.multiDepartment ? "تعديل الفاتورة" : "تعديل الأوردر"}
                   </Link>
                 )}
               </div>
@@ -213,6 +217,31 @@ export default async function OrderDetailsPage(props: PageProps<"/orders/[id]">)
             </div>
           </section>
 
+          {operations && (
+            <section className="space-y-3" aria-labelledby="ops-heading">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 id="ops-heading" className="font-display text-lg font-semibold">
+                  شغل البنود
+                </h2>
+                <DimensionChips d={operations.dimensions} deliveredOn={operations.deliveredOn} />
+              </div>
+              {operations.items
+                .filter((it) => it.workflow || it.matrix.length > 0 || it.materials.length > 0 || it.dependency || it.dependents.length > 0 || it.shortage > 0)
+                .map((it) => (
+                  <ItemOperationsCard
+                    key={it.id}
+                    orderId={order.id}
+                    item={it}
+                    can={{
+                      stages: live && hasPermission(user, "production:record") && order.status !== "CANCELLED",
+                      consume: live && hasPermission(user, "inventory:consume") && order.status !== "CANCELLED",
+                      handover: live && hasPermission(user, "production:record") && order.status !== "CANCELLED",
+                      shortage: live && hasPermission(user, "production:record") && order.status !== "CANCELLED",
+                    }}
+                  />
+                ))}
+            </section>
+          )}
           {production && hasPermission(user, "production:view") && <StagesCard production={production} />}
           {production && <ProductionBreakdown production={production} canCorrect={hasPermission(user, "production:correct")} />}
         </div>
@@ -227,7 +256,40 @@ export default async function OrderDetailsPage(props: PageProps<"/orders/[id]">)
             open
           >
             <OrderItemsList order={order} unitLabel={u} />
+            {order.attachments.length > 0 && (
+              <div className="mt-3 space-y-1.5">
+                <p className="text-sm font-semibold">مرفقات الأوردر</p>
+                <ul className="flex flex-wrap gap-2">
+                  {order.attachments.map((a) => (
+                    <li key={a.id}>
+                      <a href={a.url} target="_blank" rel="noopener" className="inline-flex h-9 items-center rounded-full bg-well px-3 text-sm font-semibold hover:underline">
+                        {a.title}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </Fold>
+
+          {order.revisions && order.revisions.length > 0 && (
+            <Fold title="تعديلات الفاتورة" icon={Pencil} hue="bg-warning-soft text-warning-ink" meta={`${formatNumber(order.revisions.length)} تعديل`}>
+              <ul className="space-y-2 text-sm" data-testid="invoice-revisions">
+                {order.revisions.map((r) => (
+                  <li key={r.version} className="rounded-xl bg-well px-3 py-2">
+                    <p className="font-semibold">
+                      نسخة {r.version} — {r.byName}
+                    </p>
+                    <p className="text-xs text-graphite">{formatDateTimeAr(r.at)}</p>
+                    <p className="tabular">
+                      {formatMoneyString(r.totalBefore)} ← {formatMoneyString(r.totalAfter)} · المدفوع وقتها {formatMoneyString(r.paidAtChange)}
+                    </p>
+                    {r.reason && <p className="text-xs">السبب: {r.reason}</p>}
+                  </li>
+                ))}
+              </ul>
+            </Fold>
+          )}
 
           {money && (
           <Fold

@@ -11,7 +11,9 @@ import { UNALLOCATED, type ShareStatus } from "@/lib/finance/allocation";
 import type { DepartmentOption } from "@/lib/departments/suggest";
 import type { Actor } from "./actor";
 import { AUDIT_ACTIONS, recordAudit } from "./audit-service";
-import { departmentGrants, departmentItemWhere, departmentMoneyOrderWhere, departmentOrderWhere, requireDepartment, type DepartmentGrant } from "./department-access";
+import { departmentGrants, departmentItemWhere, departmentMoneyOrderWhere, departmentOrderWhere, grantItemFilter, requireDepartment, type DepartmentGrant } from "./department-access";
+import { DEPARTMENT_KINDS, SERVICE_CONFIG, SERVICE_TYPES, specLines, type DepartmentKind } from "@/lib/orders/services";
+import { designFileUrl } from "./design-service";
 import { loadOrderFinances, summarizeBucket, type DepartmentFinanceSummary, type OrderFinance } from "./department-finance";
 import { loadGroupProgress, recordReady, recordStageProgress, type GroupProgress } from "./production-service";
 import type { RecordReadyPayload, RecordStagePayload } from "@/lib/validations/production";
@@ -97,9 +99,9 @@ export type DepartmentStats = {
 };
 
 /** Work statistics of a department (or of items with no department when `departmentId` is null). */
-async function computeWorkStats(db: DbClient, departmentId: string | null, includeHidden: boolean): Promise<Omit<DepartmentStats, "money">> {
-  const itemWhere = departmentId ? departmentItemWhere(departmentId, includeHidden) : { departmentId: null, order: { archivedAt: null } };
-  const orderWhere = departmentId ? departmentOrderWhere(departmentId, includeHidden) : { archivedAt: null, groups: { some: { departmentId: null } } };
+async function computeWorkStats(db: DbClient, departmentId: string | null, includeHidden: boolean, workTypes: readonly string[] = []): Promise<Omit<DepartmentStats, "money">> {
+  const itemWhere = departmentId ? departmentItemWhere(departmentId, includeHidden, workTypes) : { departmentId: null, order: { archivedAt: null } };
+  const orderWhere = departmentId ? departmentOrderWhere(departmentId, includeHidden, workTypes) : { archivedAt: null, groups: { some: { departmentId: null } } };
   const [byStatus, items] = await Promise.all([
     db.order.groupBy({ by: ["status"], where: orderWhere, _count: { _all: true } }),
     db.orderGroup.findMany({ where: itemWhere, select: { id: true, quantity: true, order: { select: { status: true } } } }),
@@ -188,6 +190,13 @@ async function departmentFinance(db: DbClient, grant: DepartmentGrant): Promise<
 /** The departments this actor may open (navigation, department chooser). */
 export async function listMyDepartments(db: DbClient, actor: Actor): Promise<DepartmentGrant[]> {
   return departmentGrants(db, actor);
+}
+
+/** Operational kinds that have an ACTIVE department (the multi-department order form). */
+export async function listActiveDepartmentKinds(db: DbClient, actor: Actor): Promise<DepartmentKind[]> {
+  if (!isOwner(actor)) assertPermission(actor, "orders:view");
+  const rows = await db.department.findMany({ where: { isActive: true, kind: { not: null } }, select: { kind: true } });
+  return DEPARTMENT_KINDS.filter((k) => rows.some((r) => r.kind === k));
 }
 
 /** Active departments offered in the order form (names only). */
@@ -283,7 +292,7 @@ async function buildOrderRows(
   summary?: DepartmentFinanceSummary,
 ): Promise<DepartmentOrderRow[]> {
   const items = await db.orderGroup.findMany({
-    where: { departmentId: grant.departmentId, orderId: { in: orders.map((o) => o.id) } },
+    where: { ...grantItemFilter(grant.departmentId, grant.workTypes), orderId: { in: orders.map((o) => o.id) } },
     orderBy: { position: "asc" },
     select: { id: true, orderId: true, position: true, name: true, quantity: true },
   });
@@ -320,13 +329,14 @@ function historyRows(summary: DepartmentFinanceSummary, limit: number): Collecti
 export async function getDepartmentDashboard(db: DbClient, actor: Actor, departmentId: string): Promise<DepartmentDashboard> {
   const grant = await requireDepartment(db, actor, departmentId, "work");
   const hidden = grant.includeHidden;
+  const wt = grant.workTypes;
   const [work, finance, recent, stage, ready, delivered] = await Promise.all([
-    computeWorkStats(db, departmentId, hidden),
+    computeWorkStats(db, departmentId, hidden, wt),
     departmentFinance(db, grant),
-    db.order.findMany({ where: departmentOrderWhere(departmentId, hidden), orderBy: [{ receivedDate: "desc" }, { createdAt: "desc" }, { number: "desc" }], take: 6, select: ROW_ORDER_SELECT }),
-    db.productionStageProgress.findMany({ where: { voidedAt: null, orderGroup: departmentItemWhere(departmentId, hidden) }, orderBy: { createdAt: "desc" }, take: 8, select: ACTIVITY_SELECT }),
-    db.productionReady.findMany({ where: { voidedAt: null, orderGroup: departmentItemWhere(departmentId, hidden) }, orderBy: { createdAt: "desc" }, take: 8, select: ACTIVITY_SELECT }),
-    db.delivery.findMany({ where: { voidedAt: null, orderGroup: departmentItemWhere(departmentId, hidden) }, orderBy: { createdAt: "desc" }, take: 8, select: ACTIVITY_SELECT }),
+    db.order.findMany({ where: departmentOrderWhere(departmentId, hidden, wt), orderBy: [{ receivedDate: "desc" }, { createdAt: "desc" }, { number: "desc" }], take: 6, select: ROW_ORDER_SELECT }),
+    db.productionStageProgress.findMany({ where: { voidedAt: null, orderGroup: departmentItemWhere(departmentId, hidden, wt) }, orderBy: { createdAt: "desc" }, take: 8, select: ACTIVITY_SELECT }),
+    db.productionReady.findMany({ where: { voidedAt: null, orderGroup: departmentItemWhere(departmentId, hidden, wt) }, orderBy: { createdAt: "desc" }, take: 8, select: ACTIVITY_SELECT }),
+    db.delivery.findMany({ where: { voidedAt: null, orderGroup: departmentItemWhere(departmentId, hidden, wt) }, orderBy: { createdAt: "desc" }, take: 8, select: ACTIVITY_SELECT }),
   ]);
   const activity = [
     ...stage.map((r) => toActivity("STAGE", r)),
@@ -380,7 +390,7 @@ export async function listDepartmentOrders(
   const numberMatch = /^#?0*(\d{1,9})$/.exec(q);
   const where = {
     AND: [
-      departmentOrderWhere(departmentId, grant.includeHidden),
+      departmentOrderWhere(departmentId, grant.includeHidden, grant.workTypes),
       filter === "open" ? { status: { in: [...OPEN_ORDER_STATUSES] } } : filter === "completed" ? { status: "COMPLETED" as const } : {},
       q
         ? {
@@ -415,6 +425,9 @@ export type DepartmentOrderItem = GroupProgress & {
   material: string;
   notes: string | null;
   status: ItemWorkStatus;
+  /** Operational specifications (no money): service lines, placements, design files. */
+  specs: { label: string; value: string }[];
+  designFiles: { id: string; title: string; mimeType: string; url: string }[];
   /** Money switch only: unit price, and this department's part of the item's value (null = can't be allocated reliably). */
   unitPrice?: string | null;
   value?: string | null;
@@ -440,12 +453,23 @@ export type DepartmentOrderDetails = {
 export async function getDepartmentOrder(db: DbClient, actor: Actor, departmentId: string, orderId: string): Promise<DepartmentOrderDetails> {
   const grant = await requireDepartment(db, actor, departmentId, "work");
   if (typeof orderId !== "string" || !/^[0-9a-f-]{36}$/i.test(orderId)) throw new AppError("NOT_FOUND", "الأوردر مش موجود");
-  const order = await db.order.findFirst({ where: { AND: [{ id: orderId }, departmentOrderWhere(departmentId, grant.includeHidden)] }, select: ROW_ORDER_SELECT });
+  const order = await db.order.findFirst({ where: { AND: [{ id: orderId }, departmentOrderWhere(departmentId, grant.includeHidden, grant.workTypes)] }, select: ROW_ORDER_SELECT });
   if (!order) throw new AppError("NOT_FOUND", "الأوردر مش موجود");
   const money = grant.canViewMoney;
   const [progress, rows, finance] = await Promise.all([
     loadGroupProgress(db, order.id),
-    db.orderGroup.findMany({ where: { orderId: order.id, departmentId }, select: { id: true, material: true, notes: true, unitPrice: money } }),
+    db.orderGroup.findMany({
+      where: { orderId: order.id, ...grantItemFilter(departmentId, grant.workTypes) },
+      select: {
+        id: true,
+        material: true,
+        notes: true,
+        unitPrice: money,
+        specs: true,
+        placements: { orderBy: { position: "asc" }, select: { id: true, label: true, quantity: true } },
+        designLinks: { orderBy: { position: "asc" }, select: { designAsset: { select: { id: true, title: true, mimeType: true } } } },
+      },
+    }),
     money ? loadOrderFinances(db, { id: order.id }) : Promise.resolve([]),
   ]);
   const f = finance[0];
@@ -459,13 +483,15 @@ export async function getDepartmentOrder(db: DbClient, actor: Actor, departmentI
   const items = progress
     .filter((g) => g.departmentId === departmentId && extra.has(g.id))
     .map((g): DepartmentOrderItem => {
-      const r = extra.get(g.id)! as { material: string; notes: string | null; unitPrice?: { toString(): string } | null };
+      const r = extra.get(g.id)! as { material: string; notes: string | null; unitPrice?: { toString(): string } | null; specs: unknown; placements: { id: string; label: string; quantity: number | null }[]; designLinks: { designAsset: { id: string; title: string; mimeType: string } }[] };
       const worked = Math.max(0, ...Object.values(g.stage).map((x) => x ?? 0), ...Object.values(g.design));
       const part = money ? partFor(g.id) : null;
       return {
         ...g,
         material: r.material,
         notes: r.notes,
+        specs: specLines(r.specs),
+        designFiles: r.designLinks.map((l) => ({ ...l.designAsset, url: designFileUrl(l.designAsset.id) })),
         status: workStatus(order.status, { quantity: g.quantity, worked, ready: g.ready, delivered: g.delivered }),
         ...(part
           ? { unitPrice: r.unitPrice == null || f?.pricing !== "PER_ITEM" ? null : centsToDecimalString(toCents(r.unitPrice)), value: part.value === null ? null : centsToDecimalString(part.value), split: part.split }
@@ -511,6 +537,8 @@ export function productionGroups(items: DepartmentOrderItem[]): GroupProgress[] 
     delete g.material;
     delete g.notes;
     delete g.status;
+    delete g.specs;
+    delete g.designFiles;
     return g as GroupProgress;
   });
 }
@@ -664,6 +692,9 @@ export type MembershipView = {
   canRecordProduction: boolean;
   canViewCollections: boolean;
   canViewSettlements: boolean;
+  /** Department operational kind (decides which work types can be chosen). */
+  departmentKind: string | null;
+  workTypes: string[];
 };
 
 /** Departments with their members (owner screen). */
@@ -674,21 +705,22 @@ export async function listDepartmentsForAdmin(db: DbClient, actor: Actor) {
     select: {
       id: true,
       key: true,
+      kind: true,
       name: true,
       isActive: true,
-      members: { orderBy: { user: { name: "asc" } }, select: { canViewWork: true, canViewMoney: true, canRecordProduction: true, canViewCollections: true, canViewSettlements: true, user: { select: { id: true, name: true, role: true, isActive: true } } } },
+      members: { orderBy: { user: { name: "asc" } }, select: { canViewWork: true, canViewMoney: true, canRecordProduction: true, canViewCollections: true, canViewSettlements: true, workTypes: true, user: { select: { id: true, name: true, role: true, isActive: true } } } },
       _count: { select: { items: true } },
     },
   });
 }
 
 /** One account's department access (users page). */
-export async function getAccountDepartments(db: DbClient, actor: Actor, userId: string): Promise<{ all: { id: string; name: string; isActive: boolean }[]; memberships: MembershipView[] }> {
+export async function getAccountDepartments(db: DbClient, actor: Actor, userId: string): Promise<{ all: { id: string; name: string; isActive: boolean; kind: string | null }[]; memberships: MembershipView[] }> {
   requireOwner(actor);
   const [all, rows] = await Promise.all([
-    db.department.findMany({ orderBy: [{ sortOrder: "asc" }, { name: "asc" }], select: { id: true, name: true, isActive: true } }),
+    db.department.findMany({ orderBy: [{ sortOrder: "asc" }, { name: "asc" }], select: { id: true, name: true, isActive: true, kind: true } }),
     z.uuid().safeParse(userId).success
-      ? db.departmentMember.findMany({ where: { userId }, select: { canViewWork: true, canViewMoney: true, canRecordProduction: true, canViewCollections: true, canViewSettlements: true, department: { select: { id: true, name: true, isActive: true, sortOrder: true } } } })
+      ? db.departmentMember.findMany({ where: { userId }, select: { canViewWork: true, canViewMoney: true, canRecordProduction: true, canViewCollections: true, canViewSettlements: true, workTypes: true, department: { select: { id: true, name: true, isActive: true, sortOrder: true, kind: true } } } })
       : Promise.resolve([]),
   ]);
   return {
@@ -704,6 +736,8 @@ export async function getAccountDepartments(db: DbClient, actor: Actor, userId: 
         canRecordProduction: r.canRecordProduction,
         canViewCollections: r.canViewCollections,
         canViewSettlements: r.canViewSettlements,
+        departmentKind: r.department.kind,
+        workTypes: r.workTypes,
       })),
   };
 }
@@ -718,6 +752,8 @@ const membershipSchema = z.object({
   canViewCollections: z.boolean().default(false),
   /** Own partner settlement for this department. */
   canViewSettlements: z.boolean().default(false),
+  /** Work-type restriction (service types); empty = all the department's items. */
+  workTypes: z.array(z.enum(SERVICE_TYPES)).max(SERVICE_TYPES.length).default([]),
 });
 
 /** The account a membership is changed for: STAFF or PARTNER, never an owner, never yourself. */
@@ -741,11 +777,20 @@ export async function setDepartmentMembership(db: PrismaClient, actor: Actor, pa
   const input = parsed.data;
   return db.$transaction(async (tx) => {
     const user = await memberTarget(tx, actor, input.userId);
-    const dep = await tx.department.findUnique({ where: { id: input.departmentId }, select: { name: true } });
+    const dep = await tx.department.findUnique({ where: { id: input.departmentId }, select: { name: true, kind: true } });
     if (!dep) throw new AppError("NOT_FOUND", "القسم مش موجود");
+    const workTypes = [...new Set(input.workTypes)].sort();
+    // Work types must belong to the department's operational kind (departments without a kind: any).
+    if (dep.kind && workTypes.some((t) => SERVICE_CONFIG[t].department !== dep.kind)) {
+      throw new AppError("VALIDATION_ERROR", "نوع شغل مش تبع القسم ده", { fieldErrors: { workTypes: ["نوع شغل مش تبع القسم ده"] } });
+    }
+    // Department money is the value of all its items: never shown to a work-type-restricted account.
+    if (workTypes.length > 0 && (input.canViewMoney || input.canViewCollections)) {
+      throw new AppError("VALIDATION_ERROR", "الحساب المحدود بأنواع شغل مايشوفش فلوس القسم — اقفل «قيمة الشغل» و«التحصيل» الأول", { fieldErrors: { workTypes: ["مينفعش مع فلوس القسم"] } });
+    }
     const before = await tx.departmentMember.findUnique({
       where: { departmentId_userId: { departmentId: input.departmentId, userId: input.userId } },
-      select: { canViewWork: true, canViewMoney: true, canRecordProduction: true, canViewCollections: true, canViewSettlements: true },
+      select: { canViewWork: true, canViewMoney: true, canRecordProduction: true, canViewCollections: true, canViewSettlements: true, workTypes: true },
     });
     const after = {
       canViewWork: input.canViewWork,
@@ -753,8 +798,9 @@ export async function setDepartmentMembership(db: PrismaClient, actor: Actor, pa
       canRecordProduction: input.canRecordProduction,
       canViewCollections: input.canViewCollections,
       canViewSettlements: input.canViewSettlements,
+      workTypes,
     };
-    if (before && (Object.keys(after) as (keyof typeof after)[]).every((k) => before[k] === after[k])) return { changed: false };
+    if (before && (Object.keys(after) as (keyof typeof after)[]).every((k) => (k === "workTypes" ? [...before.workTypes].sort().join(",") === workTypes.join(",") : before[k] === after[k]))) return { changed: false };
     await tx.departmentMember.upsert({
       where: { departmentId_userId: { departmentId: input.departmentId, userId: input.userId } },
       create: { departmentId: input.departmentId, userId: input.userId, grantedById: actor.id, ...after },

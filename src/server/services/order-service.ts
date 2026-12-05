@@ -36,7 +36,23 @@ import { applyOrderAccess, parseOrderAccess } from "./order-visibility-service";
 import { suggestDepartmentId } from "@/lib/departments/suggest";
 import { isLegacyLinear, itemLineCents, linearLineCents } from "@/lib/orders/work-kinds";
 import { formatQuantity, parseQuantity } from "@/lib/finance/usage";
+import { isDepartmentKind, isItemSpecs, SERVICE_CONFIG, specLines, type ItemSpecs } from "@/lib/orders/services";
+import { designFileUrl } from "./design-service";
 import { allocationSnapshot } from "./department-finance";
+import { applyDependencies, applyOrderInventory } from "./order-inventory-service";
+import { createItemWorkflows } from "./workflow-service";
+import {
+  applyDesignLinks,
+  applyPlacements,
+  checkDesignAssets,
+  claimDesignsForCustomer,
+  resolveServiceItems,
+  serviceColumns,
+  serviceKey,
+  specOptionIds,
+  type PreviousItem,
+  type ResolvedItem,
+} from "./order-items-service";
 import { markCostsNeedReview } from "./cost-review-service";
 
 // ───────────────────────────── Create ─────────────────────────────
@@ -81,8 +97,9 @@ async function resolveCustomerId(
 }
 
 /** The new per-item columns, as stored. */
-function itemFields(group: CreateOrderInput["groups"][number]) {
+function itemFields(group: CreateOrderInput["groups"][number], resolved?: ResolvedItem) {
   return {
+    ...serviceColumns(group, resolved),
     name: group.name,
     unitPrice: group.unitPrice === null ? null : centsToDecimalString(group.unitPrice),
     pressesPerUnit: group.pressesPerUnit,
@@ -133,13 +150,13 @@ async function resolveItemDepartments(
   });
 }
 
-function groupsCreateData(groups: CreateOrderInput["groups"]) {
+function groupsCreateData(groups: CreateOrderInput["groups"], resolved: Map<number, ResolvedItem>) {
   return groups.map((group, index) => ({
     position: index + 1,
     quantity: group.quantity,
     material: group.material,
     notes: group.notes,
-    ...itemFields(group),
+    ...itemFields(group, resolved.get(index)),
     operations: { create: group.operations.map((operation) => ({ operation })) },
     sizes: { create: group.sizes.map((size, i) => ({ label: size.label, quantity: size.quantity, position: i + 1 })) },
     designs: { create: group.designs.map((design, i) => designData(design, i)) },
@@ -323,6 +340,9 @@ export async function createOrder(
   try {
     return await db.$transaction(async (tx) => {
       const customerId = await resolveCustomerId(tx, actor, input.customer);
+      const resolved = await resolveServiceItems(tx, input.groups);
+      await checkDesignAssets(tx, input.groups, input.attachmentIds);
+      await assertCodeFree(tx, input.code);
       await resolveItemDepartments(tx, input.productType, input.groups);
       const number = await nextOrderNumber(tx);
 
@@ -344,13 +364,29 @@ export async function createOrder(
           createdById: actor.id,
           // Every new order is tracked until its costs are reviewed and closed («التكاليف»).
           costStatus: "PENDING",
-          groups: { create: groupsCreateData(input.groups) },
+          code: input.code ?? null,
+          groups: { create: groupsCreateData(input.groups, resolved) },
           ...(ownedByStaff
             ? { visibility: "SELECTED_STAFF" as const, access: { create: { userId: actor.id, grantedById: actor.id } } }
             : {}),
         },
-        select: { id: true, number: true, visibility: true },
+        select: { id: true, number: true, visibility: true, groups: { orderBy: { position: "asc" }, select: { id: true, departmentId: true } } },
       });
+
+      // Placements and designs of the service items (paper material: inventory below).
+      for (const [index, group] of input.groups.entries()) {
+        const row = order.groups[index]!;
+        const r = resolved.get(index);
+        if (r && r.placements.length > 0) await applyPlacements(tx, row.id, r.placements);
+        if (group.designAssetIds.length > 0) await applyDesignLinks(tx, actor, order.id, row.id, group.designAssetIds);
+      }
+      // Phase 2: garment links, each item's own workflow, inventory requirements / paper purchases.
+      const groupIds = order.groups.map((g) => g.id);
+      await applyDependencies(tx, actor, order.id, input.groups, groupIds);
+      await createItemWorkflows(tx, order.id);
+      await applyOrderInventory(tx, actor, order.id, { groups: input.groups, groupIds, cancelled: false, submissionKey: input.idempotencyKey, orderNumber: order.number });
+      if (input.attachmentIds.length > 0) await applyDesignLinks(tx, actor, order.id, null, input.attachmentIds);
+      await claimDesignsForCustomer(tx, customerId, [...input.attachmentIds, ...input.groups.flatMap((g) => g.designAssetIds)]);
 
       await recordAudit(tx, {
         userId: actor.id,
@@ -369,7 +405,12 @@ export async function createOrder(
           deliveryDate: input.deliveryDate,
           entryLagDays: Math.max(0, daysBetween(input.receivedDate, todayDateString())),
           ...(input.advance > 0n ? { advancePaidAt: input.advancePaidAt } : {}),
-          groups: input.groups.map((g) => ({
+          ...(input.code ? { code: input.code } : {}),
+          groups: input.groups.map((g, i) => ({
+            serviceType: g.serviceType,
+            specs: (resolved.get(i)?.specs ?? null) as Prisma.InputJsonValue,
+            placements: resolved.get(i)?.placements.map((p) => ({ label: p.label, quantity: p.quantity })) ?? [],
+            designAssetIds: g.designAssetIds,
             name: g.name,
             quantity: g.quantity,
             operations: g.operations,
@@ -422,8 +463,18 @@ export async function createOrder(
     if (isUniqueViolation(error)) {
       const winner = await findByIdempotencyKey(db, input.idempotencyKey);
       if (winner) return winner;
+      if (input.code) await assertCodeFree(db, input.code);
     }
     throw error;
+  }
+}
+
+/** «كود الأوردر» must be unique (the unique index is the final guard). */
+async function assertCodeFree(db: DbClient, code: string | undefined, exceptOrderId?: string) {
+  if (!code) return;
+  const other = await db.order.findUnique({ where: { code }, select: { id: true } });
+  if (other && other.id !== exceptOrderId) {
+    throw new AppError("VALIDATION_ERROR", undefined, { fieldErrors: { code: ["الكود ده مستخدم في أوردر تاني"] } });
   }
 }
 
@@ -453,6 +504,8 @@ type GroupSnapshot = {
   /** Work kind, variant and linear-meter measurement, as one comparable string. */
   work: string;
   designs: string[];
+  /** Service items: service, specification ids/values, placements, design files (comparable). */
+  service: string;
 };
 
 function snapshotGroups(
@@ -476,6 +529,7 @@ function snapshotGroups(
     linear?: LinearStored | null;
     measuredQuantity?: string | null;
     designs?: { id?: string | null; name: string | null; operation: PrintOperation; placements: string[]; customPlacements: string[]; quantity: number; pressesPerUnit: number | null; notes: string | null }[];
+    service?: string;
   }[],
 ): GroupSnapshot[] {
   return groups.map((g) => ({
@@ -493,6 +547,7 @@ function snapshotGroups(
     designs: (g.designs ?? []).map((d) =>
       [d.id ?? "new", d.name ?? "", d.operation, [...d.placements].sort().join("+"), d.customPlacements.join("+"), d.quantity, d.pressesPerUnit ?? "", d.notes ?? ""].join("|"),
     ),
+    service: g.service ?? "",
   }));
 }
 
@@ -555,11 +610,13 @@ type ExistingGroup = { id: string; position: number; quantity: number };
  */
 async function applyGroupChanges(
   tx: DbTransaction,
+  actor: Actor,
   orderId: string,
   orderUnit: QuantityUnit,
   existing: ExistingGroup[],
   groups: UpdateOrderInput["groups"],
-) {
+  resolved: Map<number, ResolvedItem>,
+): Promise<string[]> {
   const byId = new Map(existing.map((g) => [g.id, g]));
   const keptIds = new Set<string>();
   groups.forEach((g, index) => {
@@ -610,9 +667,11 @@ async function applyGroupChanges(
   if (removed.length > 0) {
     await tx.orderGroup.deleteMany({ where: { id: { in: removed.map((g) => g.id) } } });
   }
+  const ids: string[] = [];
   for (const [index, g] of groups.entries()) {
-    const data = { position: index + 1, quantity: g.quantity, material: g.material, notes: g.notes ?? null, ...itemFields(g) };
+    const data = { position: index + 1, quantity: g.quantity, material: g.material, notes: g.notes ?? null, ...itemFields(g, resolved.get(index)) };
     if (g.id) {
+      ids.push(g.id);
       await tx.orderGroup.update({ where: { id: g.id }, data });
       // Change only what changed, so steps with recorded progress keep their rows.
       const current = (await tx.orderGroupOperation.findMany({ where: { groupId: g.id }, select: { operation: true } })).map((o) => o.operation);
@@ -638,8 +697,12 @@ async function applyGroupChanges(
       }
       await applySizeChanges(tx, g.id, index, g.sizes);
       await applyDesignChanges(tx, g.id, index, g.designs);
+      if (resolved.has(index)) {
+        await applyPlacements(tx, g.id, resolved.get(index)!.placements);
+        await applyDesignLinks(tx, actor, orderId, g.id, g.designAssetIds);
+      }
     } else {
-      await tx.orderGroup.create({
+      const created = await tx.orderGroup.create({
         data: {
           ...data,
           orderId,
@@ -647,9 +710,15 @@ async function applyGroupChanges(
           sizes: { create: g.sizes.map((size, i) => ({ label: size.label, quantity: size.quantity, position: i + 1 })) },
           designs: { create: g.designs.map((design, i) => designData(design, i)) },
         },
+        select: { id: true },
       });
+      ids.push(created.id);
+      const r = resolved.get(index);
+      if (r && r.placements.length > 0) await applyPlacements(tx, created.id, r.placements);
+      if (g.designAssetIds.length > 0) await applyDesignLinks(tx, actor, orderId, created.id, g.designAssetIds);
     }
   }
+  return ids;
 }
 
 /**
@@ -689,12 +758,20 @@ export async function updateOrder(db: PrismaClient, actor: Actor, payload: Updat
         notes: true,
         status: true,
         updatedAt: true,
+        code: true,
+        invoiceVersion: true,
+        costStatus: true,
+        designLinks: { where: { orderGroupId: null }, orderBy: { position: "asc" }, select: { designAssetId: true } },
         groups: {
           orderBy: { position: "asc" },
           select: {
             id: true,
             position: true,
             quantity: true,
+            serviceType: true,
+            specs: true,
+            placements: { orderBy: { position: "asc" }, select: { optionId: true, quantity: true, notes: true } },
+            designLinks: { orderBy: { position: "asc" }, select: { designAssetId: true } },
             material: true,
             notes: true,
             name: true,
@@ -748,7 +825,8 @@ export async function updateOrder(db: PrismaClient, actor: Actor, payload: Updat
     if (before.pricing === "PER_ITEM" && input.pricing !== "items") {
       throw new AppError("CONFLICT", "الأوردر ده متسعر بالبند — عدّل أسعار البنود.");
     }
-    if (converting && !hasPermission(actor, "orders:edit-price")) {
+    const canEditInvoice = hasPermission(actor, "orders:edit-price") || hasPermission(actor, "invoices:edit");
+    if (converting && !canEditInvoice) {
       throw new AppError("FORBIDDEN", "تحويل الأوردر لتسعير بالبند للمدير بس");
     }
 
@@ -763,8 +841,8 @@ export async function updateOrder(db: PrismaClient, actor: Actor, payload: Updat
       });
     }
     if (priceChanged) {
-      if (!hasPermission(actor, "orders:edit-price")) {
-        throw new AppError("FORBIDDEN", "تعديل سعر الأوردر للمدير بس");
+      if (!canEditInvoice) {
+        throw new AppError("FORBIDDEN", "تعديل سعر الأوردر محتاج صلاحية «تعديل الفاتورة»");
       }
       if (input.totalPrice < paid) {
         throw new AppError("VALIDATION_ERROR", undefined, {
@@ -799,6 +877,21 @@ export async function updateOrder(db: PrismaClient, actor: Actor, payload: Updat
     }
 
     const customerId = await resolveCustomerId(tx, actor, input.customer);
+    const previous = new Map<string, PreviousItem>(
+      before.groups.map((g) => [
+        g.id,
+        {
+          optionIds: new Set([...specOptionIds(g.specs), ...g.placements.map((p) => p.optionId)]),
+          designIds: new Set(g.designLinks.map((l) => l.designAssetId)),
+          productId: (g.specs as { product?: { id?: string }; material?: { id?: string } } | null)?.product?.id ?? (g.specs as { material?: { id?: string } } | null)?.material?.id ?? null,
+          departmentId: g.departmentId,
+        },
+      ]),
+    );
+    const resolved = await resolveServiceItems(tx, input.groups, previous);
+    const linkedBefore = new Set([...before.designLinks.map((l) => l.designAssetId), ...before.groups.flatMap((g) => g.designLinks.map((l) => l.designAssetId))]);
+    await checkDesignAssets(tx, input.groups, input.attachmentIds, linkedBefore);
+    await assertCodeFree(tx, input.code, input.orderId);
     await resolveItemDepartments(tx, input.productType, input.groups, new Map(before.groups.map((g) => [g.id, g.departmentId])));
 
     const beforeGroups = snapshotGroups(
@@ -811,9 +904,15 @@ export async function updateOrder(db: PrismaClient, actor: Actor, payload: Updat
             ? { fileWidthMm: g.fileWidthMm, fileLengthMm: g.fileLengthMm!, copiesPerRow: g.copiesPerRow, rollWidthMm: g.rollWidthMm, billableLengthMm: g.billableLengthMm! }
             : null,
         measuredQuantity: g.measuredQuantity === null ? null : formatQuantity(parseQuantity(g.measuredQuantity.toString())!),
+        service: g.specs ? serviceKey({ serviceType: g.serviceType, specs: g.specs, placements: g.placements, designAssetIds: g.designLinks.map((l) => l.designAssetId) }) : "",
       })),
     );
-    const afterGroups = snapshotGroups(input.groups);
+    const afterGroups = snapshotGroups(
+      input.groups.map((g, i) => {
+        const r = resolved.get(i);
+        return { ...g, service: r ? serviceKey({ serviceType: r.specs.service, specs: r.specs, placements: r.placements, designAssetIds: g.designAssetIds }) : "" };
+      }),
+    );
     const groupsChanged = JSON.stringify(beforeGroups) !== JSON.stringify(afterGroups);
 
     const scalarBefore = {
@@ -826,6 +925,8 @@ export async function updateOrder(db: PrismaClient, actor: Actor, payload: Updat
       receivedDate: dateToString(before.receivedDate),
       deliveryDate: dateToString(before.deliveryDate),
       notes: before.notes,
+      code: before.code,
+      attachments: before.designLinks.map((l) => l.designAssetId).join(","),
     };
     const scalarAfter = {
       customerId,
@@ -837,6 +938,8 @@ export async function updateOrder(db: PrismaClient, actor: Actor, payload: Updat
       receivedDate: input.receivedDate,
       deliveryDate: input.deliveryDate,
       notes: input.notes ?? null,
+      code: input.code ?? null,
+      attachments: input.attachmentIds.join(","),
     };
     const changes: Record<string, { from: unknown; to: unknown }> = {};
     for (const key of Object.keys(scalarAfter) as (keyof typeof scalarAfter)[]) {
@@ -844,9 +947,20 @@ export async function updateOrder(db: PrismaClient, actor: Actor, payload: Updat
     }
     if (groupsChanged) changes.groups = { from: beforeGroups, to: afterGroups };
 
-    if (groupsChanged) {
-      await applyGroupChanges(tx, input.orderId, input.unit, before.groups, input.groups);
+    // Closed costs are an accounting lock: a normal edit can't reopen them.
+    // Only the owner (who may reopen costs) can, after confirming it explicitly.
+    if (before.costStatus === "CLOSED" && (groupsChanged || priceChanged)) {
+      if (!isOwner(actor)) {
+        throw new AppError("CONFLICT", "تكاليف الأوردر ده مقفولة — تعديل البنود أو الأسعار محتاج المدير يفتح التكاليف للمراجعة.");
+      }
+      if (!input.acknowledgeClosedCosts) {
+        throw new AppError("VALIDATION_ERROR", undefined, { fieldErrors: { acknowledgeClosedCosts: ["تكاليف الأوردر مقفولة — أكّد إن التعديل هيفتحها للمراجعة"] } });
+      }
     }
+
+    const groupIds = groupsChanged ? await applyGroupChanges(tx, actor, input.orderId, input.unit, before.groups, input.groups, resolved) : before.groups.map((g) => g.id);
+    if (changes.attachments) await applyDesignLinks(tx, actor, input.orderId, null, input.attachmentIds);
+    await claimDesignsForCustomer(tx, customerId, [...input.attachmentIds, ...input.groups.flatMap((g) => g.designAssetIds)]);
     await tx.order.update({
       where: { id: input.orderId },
       data: {
@@ -862,6 +976,8 @@ export async function updateOrder(db: PrismaClient, actor: Actor, payload: Updat
         deliveryDate: dateFromString(input.deliveryDate),
         notes: input.notes ?? null,
         status: input.status,
+        code: input.code ?? null,
+        ...(groupsChanged || priceChanged ? { invoiceVersion: { increment: 1 } } : {}),
       },
     });
     if (converting) {
@@ -916,10 +1032,40 @@ export async function updateOrder(db: PrismaClient, actor: Actor, payload: Updat
 
     const accessChanged = access ? (await applyOrderAccess(tx, actor, input.orderId, access, { source: "edit" })).changed : false;
 
+    // «تعديل الفاتورة»: the full before/after of items and totals, who and when.
+    if (groupsChanged || priceChanged) {
+      const version = before.invoiceVersion + 1;
+      await tx.orderRevision.create({
+        data: {
+          orderId: input.orderId,
+          version,
+          before: { total: centsToDecimalString(oldPrice), groups: beforeGroups } as unknown as Prisma.InputJsonValue,
+          after: { total: centsToDecimalString(input.totalPrice), groups: afterGroups } as unknown as Prisma.InputJsonValue,
+          totalBefore: centsToDecimalString(oldPrice),
+          totalAfter: centsToDecimalString(input.totalPrice),
+          paidAtChange: centsToDecimalString(paid),
+          reason: input.editReason ?? null,
+          changedById: actor.id,
+        },
+      });
+      await recordAudit(tx, {
+        userId: actor.id,
+        action: AUDIT_ACTIONS.INVOICE_EDITED,
+        entityType: "Order",
+        entityId: input.orderId,
+        metadata: { number: before.number, version, totalBefore: centsToDecimalString(oldPrice), totalAfter: centsToDecimalString(input.totalPrice), paidAtChange: centsToDecimalString(paid), reason: input.editReason ?? null },
+      });
+    }
+
     // Closed costs no longer match a changed order (items, quantities, prices, cancellation).
     if (groupsChanged || priceChanged || (statusChanged && input.status === "CANCELLED")) {
       await markCostsNeedReview(tx, actor, input.orderId, groupsChanged ? "items" : priceChanged ? "price" : "cancelled");
     }
+
+    // Phase 2: garment links, workflows of new items, inventory requirements (released when cancelled).
+    await applyDependencies(tx, actor, input.orderId, input.groups, groupIds);
+    await createItemWorkflows(tx, input.orderId);
+    await applyOrderInventory(tx, actor, input.orderId, { groups: input.groups, groupIds, cancelled: input.status === "CANCELLED", submissionKey: `${input.orderId}:${before.updatedAt.toISOString()}`, orderNumber: before.number });
 
     // Quantities may have changed: completion follows the real delivery records.
     await refreshOrderStatus(tx, actor, input.orderId);
@@ -929,8 +1075,17 @@ export async function updateOrder(db: PrismaClient, actor: Actor, payload: Updat
 
 // ───────────────────────────── Read ─────────────────────────────
 
-/** "archived": owner review of removed orders; every other filter hides them. */
-export type OrderStatusFilter = "all" | "open" | "overdue" | "archived" | OrderStatus;
+/**
+ * "archived": owner review of removed orders; every other filter hides them.
+ * Operational views (they may overlap — operational, delivery and cost states
+ * are independent):
+ *   ready     — open, with finished pieces the customer hasn't received;
+ *   produced  — open, every item finished (ready ≥ quantity), not all delivered;
+ *   costs     — costs not closed yet (pending / in progress / needs review), not cancelled.
+ * "overdue" is the operational delay (delivery date passed, still open) —
+ * never customer payments (those are /orders/overdue-payments).
+ */
+export type OrderStatusFilter = "all" | "open" | "overdue" | "archived" | "ready" | "produced" | "costs" | OrderStatus;
 /**
  * newest/oldest: by the business receipt date (backdated orders land where
  * they belong). recorded: by the real entry time. Ties are broken by entry
@@ -949,6 +1104,8 @@ function orderListWhere(query: string, status: OrderStatusFilter, searchPhones =
     // no status condition
   } else if (status === "open") and.push({ status: { in: [...OPEN_ORDER_STATUSES] } });
   else if (status === "overdue") and.push({ status: { in: [...OPEN_ORDER_STATUSES] }, deliveryDate: { lt: today } });
+  else if (status === "ready" || status === "produced") and.push({ status: { in: [...OPEN_ORDER_STATUSES] } });
+  else if (status === "costs") and.push({ status: { not: "CANCELLED" }, costStatus: { in: ["PENDING", "IN_PROGRESS", "NEEDS_REVIEW"] } });
   else and.push({ status });
 
   const q = normalizeDigits(query).trim();
@@ -975,18 +1132,54 @@ const SORTS: Record<OrderSort, Prisma.OrderOrderByWithRelationInput[]> = {
   recorded: [{ createdAt: "desc" }, { number: "desc" }],
 };
 
+/** Open orders (visible to the actor) by production state — computed from valid records only. */
+async function productionViewIds(db: DbClient, actor: Actor, view: "ready" | "produced"): Promise<string[]> {
+  const scope = orderScopeSql(actor, "o");
+  const rows =
+    view === "ready"
+      ? await db.$queryRaw<{ id: string }[]>`
+          SELECT o.id FROM orders o
+          WHERE o.status IN ('NEW', 'IN_PROGRESS') AND o.archived_at IS NULL AND ${scope}
+            AND COALESCE((SELECT SUM(quantity) FROM production_ready r WHERE r.order_id = o.id AND r.voided_at IS NULL), 0)
+              > COALESCE((SELECT SUM(quantity) FROM deliveries d WHERE d.order_id = o.id AND d.voided_at IS NULL), 0)`
+      : await db.$queryRaw<{ id: string }[]>`
+          SELECT o.id FROM orders o
+          WHERE o.status IN ('NEW', 'IN_PROGRESS') AND o.archived_at IS NULL AND ${scope}
+            AND EXISTS (SELECT 1 FROM order_groups g WHERE g.order_id = o.id)
+            AND NOT EXISTS (
+              SELECT 1 FROM order_groups g
+              WHERE g.order_id = o.id
+                AND COALESCE((SELECT SUM(quantity) FROM production_ready r WHERE r.order_group_id = g.id AND r.voided_at IS NULL), 0) < g.quantity)`;
+  return rows.map((r) => r.id);
+}
+
+/**
+ * Department filter: orders with at least one item of the department — the
+ * SAME order once (never one row per department), with its consolidated
+ * invoice. A department kind (EMBROIDERY…) or a department id.
+ */
+function departmentFilter(department: string | undefined): Prisma.OrderWhereInput {
+  if (!department) return {};
+  if (isDepartmentKind(department)) return { groups: { some: { department: { kind: department } } } };
+  if (/^[0-9a-f-]{36}$/i.test(department)) return { groups: { some: { departmentId: department } } };
+  return {};
+}
+
 export async function listOrders(
   db: DbClient,
   actor: Actor,
-  options: { query?: string; status?: OrderStatusFilter; sort?: OrderSort; page?: number },
+  options: { query?: string; status?: OrderStatusFilter; sort?: OrderSort; page?: number; department?: string },
 ): Promise<{ items: OrderSummary[]; total: number; page: number; pageCount: number }> {
   // Removed orders are listed for the owner only.
   if (options.status === "archived") assertPermission(actor, "orders:archive");
   assertPermission(actor, "orders:view");
+  const view = options.status === "ready" || options.status === "produced" ? await productionViewIds(db, actor, options.status) : null;
   const where: Prisma.OrderWhereInput = {
     AND: [
       orderListWhere(options.query ?? "", options.status ?? "all", hasPermission(actor, "customers:view-contact")),
       orderScope(actor, { includeArchived: options.status === "archived" }),
+      departmentFilter(options.department),
+      ...(view ? [{ id: { in: view } }] : []),
     ],
   };
   const total = await db.order.count({ where });
@@ -1057,6 +1250,19 @@ export type OrderDesignView = {
   notes: string | null;
 };
 
+export type OrderItemService = {
+  type: string;
+  label: string;
+  specs: ItemSpecs;
+  lines: { label: string; value: string }[];
+  placements: { id: string; optionId: string; label: string; quantity: number | null; notes: string | null }[];
+  designs: { id: string; title: string; mimeType: string; url: string }[];
+  /** Unit code (SALE_UNITS). */
+  unit: string | null;
+  /** Decoration item: id of the manufacturing item whose garments it works on. */
+  appliesTo: string | null;
+};
+
 export type OrderDetails = OrderSummary & {
   customerPhone: string | null;
   notes: string | null;
@@ -1089,6 +1295,8 @@ export type OrderDetails = OrderSummary & {
     plannedPresses: number | null;
     /** Presses recorded in worker output (unit «كبسة») for this item. */
     recordedPresses: number;
+    /** Multi-department item: service, specification snapshot, placements and design files. */
+    service: OrderItemService | null;
   }[];
   /** Σ planned presses of the items that have a plan. */
   plannedPresses: number | null;
@@ -1099,6 +1307,14 @@ export type OrderDetails = OrderSummary & {
   updatedAt: string;
   /** Null without "payments:view" — the rows are not even loaded. */
   payments: OrderPaymentView[] | null;
+  /** «كود الأوردر». */
+  code: string | null;
+  /** Order-level attachments (design archive). */
+  attachments: { id: string; title: string; mimeType: string; url: string }[];
+  /** «تعديل الفاتورة» history (only with order prices). */
+  revisions: { version: number; at: Date; byName: string; totalBefore: string; totalAfter: string; paidAtChange: string; reason: string | null }[] | null;
+  /** True when every item is a multi-department service item (edited with the new form). */
+  multiDepartment: boolean;
 };
 
 export async function getOrderDetails(db: DbClient, actor: Actor, orderId: string): Promise<OrderDetails | null> {
@@ -1120,10 +1336,20 @@ export async function getOrderDetails(db: DbClient, actor: Actor, orderId: strin
       archivedAt: true,
       archiveReason: true,
       archivedBy: { select: { name: true } },
+      code: true,
+      designLinks: { where: { orderGroupId: null }, orderBy: { position: "asc" }, select: { designAsset: { select: { id: true, title: true, mimeType: true } } } },
+      revisions: prices
+        ? { orderBy: { version: "desc" }, take: 30, select: { version: true, createdAt: true, totalBefore: true, totalAfter: true, paidAtChange: true, reason: true, changedBy: { select: { name: true } } } }
+        : { where: { id: { in: [] } }, select: { version: true } },
       groups: {
         orderBy: { position: "asc" },
         select: {
             id: true,
+            serviceType: true,
+            specs: true,
+            placements: { orderBy: { position: "asc" }, select: { id: true, optionId: true, label: true, quantity: true, notes: true } },
+            designLinks: { orderBy: { position: "asc" }, select: { designAsset: { select: { id: true, title: true, mimeType: true } } } },
+            dependsOn: { select: { source: { select: { id: true } } } },
             position: true,
             quantity: true,
             material: true,
@@ -1229,6 +1455,18 @@ export async function getOrderDetails(db: DbClient, actor: Actor, orderId: strin
       pressesPerUnit: g.pressesPerUnit,
       plannedPresses,
       recordedPresses: recordedByGroup.get(g.id) ?? 0,
+      service: isItemSpecs(g.specs)
+        ? {
+            type: g.specs.service,
+            label: SERVICE_CONFIG[g.specs.service].label,
+            specs: g.specs,
+            lines: specLines(g.specs),
+            placements: g.placements,
+            designs: g.designLinks.map((l) => ({ ...l.designAsset, url: designFileUrl(l.designAsset.id) })),
+            unit: g.saleUnit,
+            appliesTo: g.dependsOn?.source.id ?? null,
+          }
+        : null,
     };
   });
   const plannedItems = groups.filter((g) => g.plannedPresses !== null);
@@ -1245,6 +1483,20 @@ export async function getOrderDetails(db: DbClient, actor: Actor, orderId: strin
     plannedPresses: plannedItems.length > 0 ? plannedItems.reduce((sum, g) => sum + g.plannedPresses!, 0) : null,
     recordedPresses: groups.reduce((sum, g) => sum + g.recordedPresses, 0),
     sizesEnabled: order.groups.some((g) => g.sizes.length > 0),
+    code: order.code,
+    attachments: order.designLinks.map((l) => ({ ...l.designAsset, url: designFileUrl(l.designAsset.id) })),
+    revisions: prices
+      ? (order.revisions as { version: number; createdAt: Date; totalBefore: { toString(): string }; totalAfter: { toString(): string }; paidAtChange: { toString(): string }; reason: string | null; changedBy: { name: string } }[]).map((r) => ({
+          version: r.version,
+          at: r.createdAt,
+          byName: r.changedBy.name,
+          totalBefore: centsToDecimalString(toCents(r.totalBefore)),
+          totalAfter: centsToDecimalString(toCents(r.totalAfter)),
+          paidAtChange: centsToDecimalString(toCents(r.paidAtChange)),
+          reason: r.reason,
+        }))
+      : null,
+    multiDepartment: order.groups.length > 0 && order.groups.every((g) => isItemSpecs(g.specs)),
     payments: !showPayments ? null : order.payments.map((p) => ({
       id: p.id,
       amount: centsToDecimalString(toCents(p.amount)),

@@ -7,7 +7,7 @@ import { DELIVERY_STATUS_LABELS, type DeliveryEntry } from "@/lib/documents/deli
 import { formatAmount, formatMoney, type Cents } from "@/lib/money";
 import { describeOperations, OPERATION_LABELS, ORDER_STATUS_LABELS, PAYMENT_METHOD_LABELS, UNIT_LABELS } from "@/lib/orders/labels";
 import type { getCustomerOrdersSummary, getCustomerStatement, InvoiceData } from "@/server/services/customer-documents-service";
-import { ltr } from "./pdf/arabic-text";
+import { isolate, ltr } from "./pdf/arabic-text";
 import { C, PdfDoc } from "./pdf/document";
 
 /**
@@ -50,13 +50,17 @@ export async function renderOrderInvoice(data: InvoiceData): Promise<Buffer> {
   pdf.keyValues([
     ["العميل", customer.name],
     ["التليفون", customer.phone ?? "—"],
-    ["رقم الأوردر", num(order.number)],
+    ["رقم الأوردر", order.code ? `${num(order.number)} — ${order.code}` : num(order.number)],
     ["تاريخ الإصدار", formatDateAr(data.generatedAt)],
     ["الأوردر", order.title],
     ["نوع المنتج", order.productType],
     ["تاريخ الاستلام", formatDateAr(order.receivedDate)],
     ["ميعاد التسليم", formatDateAr(order.deliveryDate)],
-    ["الكمية", `${new Intl.NumberFormat("en-US").format(order.quantity)} ${UNIT_LABELS[order.unit]}`],
+    // A multi-department invoice mixes garments and the operations done on them:
+    // a summed quantity would be meaningless (100 hoodies + 200 decorations ≠ 300 pieces).
+    data.groups.some((g) => g.service)
+      ? ["البنود", `${data.groups.length} بند — الكمية تحت لكل بند`]
+      : ["الكمية", `${new Intl.NumberFormat("en-US").format(order.quantity)} ${UNIT_LABELS[order.unit]}`],
     ["الحالة", ORDER_STATUS_LABELS[order.status]],
   ]);
 
@@ -107,14 +111,24 @@ export async function renderOrderInvoice(data: InvoiceData): Promise<Buffer> {
  */
 function renderItems(pdf: PdfDoc, data: InvoiceData) {
   const unit = UNIT_LABELS[data.order.unit];
-  const qty = (n: number) => `${new Intl.NumberFormat("en-US").format(n)} ${unit}`;
+  const qtyOf = (n: number, u: string = unit) => `${new Intl.NumberFormat("en-US").format(n)} ${u}`;
+  const qty = (n: number) => qtyOf(n);
   const work = (g: InvoiceData["groups"][number]) =>
-    g.designs.length > 0
+    g.service
+      ? [
+          [g.department, g.service.label].filter(Boolean).map((x) => isolate(x!)).join(" — "),
+          // Each value keeps its own direction (e.g. «6 Pass 80%» inside an Arabic line).
+          ...g.service.specs.map((l) => `${l.label}: ${isolate(l.value)}`),
+          g.service.placements.length ? `الأماكن: ${g.service.placements.map(isolate).join("، ")}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n")
+      : g.designs.length > 0
       ? g.designs
           .map((d) => [d.label, OPERATION_LABELS[d.operation], d.placements, d.quantity < g.quantity ? `${new Intl.NumberFormat("en-US").format(d.quantity)} قطعة` : ""].filter(Boolean).join(" — "))
           .join("\n")
       : describeOperations(g.operations);
-  const sizes = (g: InvoiceData["groups"][number]) => (g.sizes.length ? g.sizes.map((s) => `${s.label}: ${s.quantity}`).join("  ·  ") : "—");
+  const sizes = (g: InvoiceData["groups"][number]) => (g.sizes.length ? g.sizes.map((s) => isolate(`${s.label}: ${s.quantity}`)).join("، ") : "—");
   const anySizes = data.groups.some((g) => g.sizes.length > 0);
 
   if (data.pricing === "PER_ITEM") {
@@ -123,7 +137,7 @@ function renderItems(pdf: PdfDoc, data: InvoiceData) {
       [
         // Sizes sit under the item (they describe its pieces), leaving room for the designs.
         { header: "البند", width: 24, font: "semibold", value: (g) => [g.label, g.material, g.sizes.length ? sizes(g) : ""].filter(Boolean).join("\n") },
-        { header: "الكمية", width: 11, value: (g) => qty(g.quantity) },
+        { header: "الكمية", width: 11, value: (g) => qtyOf(g.quantity, g.service?.unitLabel ?? unit) },
         { header: "سعر الوحدة", width: 10, align: "left", value: (g) => (g.unitPrice === null ? "—" : amount(g.unitPrice)) },
         { header: "الإجمالي (ج.م)", width: 12, align: "left", font: "semibold", value: (g) => (g.lineTotal === null ? "—" : amount(g.lineTotal)) },
         { header: "الشغل والرسومات", width: 43, value: work },

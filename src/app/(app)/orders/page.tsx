@@ -18,16 +18,20 @@ import { formatNumber } from "@/lib/numbers";
 import { formatOrderNumber, UNIT_LABELS } from "@/lib/orders/labels";
 import { cn } from "@/lib/utils";
 import { listOrders, type OrderSort, type OrderStatusFilter } from "@/server/services/order-service";
+import { DEPARTMENT_KIND_LABELS, DEPARTMENT_KINDS, type DepartmentKind } from "@/lib/orders/services";
 
 export const metadata: Metadata = { title: "كل الأوردرات" };
 
-const FILTERS: { value: OrderStatusFilter; label: string }[] = [
+const FILTERS: { value: OrderStatusFilter; label: string; hint?: string }[] = [
   { value: "all", label: "الكل" },
   { value: "open", label: "شغّالة" },
-  { value: "overdue", label: "متأخرة" },
-  { value: "NEW", label: "جديد" },
+  { value: "NEW", label: "جديدة" },
   { value: "IN_PROGRESS", label: "تحت التنفيذ" },
-  { value: "COMPLETED", label: "مكتملة" },
+  { value: "overdue", label: "متأخرة في التسليم" },
+  { value: "ready", label: "جاهزة للتسليم" },
+  { value: "produced", label: "خلصت إنتاج" },
+  { value: "COMPLETED", label: "اتسلّمت" },
+  { value: "costs", label: "مستنية التكاليف" },
   { value: "CANCELLED", label: "ملغي" },
 ];
 
@@ -52,20 +56,22 @@ export default async function OrdersPage(props: PageProps<"/orders">) {
   const status = pick(sp.status, filters.map((f) => f.value), "all");
   const sort = pick(sp.sort, SORTS.map((s) => s.value), "newest");
   const page = Math.max(1, Number.parseInt(typeof sp.page === "string" ? sp.page : "1", 10) || 1);
+  const department: DepartmentKind | "" = pick<DepartmentKind | "">(sp.department, DEPARTMENT_KINDS, "");
 
-  const result = await listOrders(prisma, user, { query: q, status, sort, page });
+  const result = await listOrders(prisma, user, { query: q, status, sort, page, department: department || undefined });
   const canCreate = hasPermission(user, "orders:create");
   const showMoney = hasPermission(user, "orders:view-prices");
 
   const linkWith = (patch: Record<string, string>) => {
-    const params = new URLSearchParams({ ...(q ? { q } : {}), status, sort, ...patch });
+    const params = new URLSearchParams({ ...(q ? { q } : {}), status, sort, ...(department ? { department } : {}), ...patch });
     if (params.get("status") === "all") params.delete("status");
+    if (!params.get("department")) params.delete("department");
     if (params.get("sort") === "newest") params.delete("sort");
     const qs = params.toString();
     return qs ? `/orders?${qs}` : "/orders";
   };
 
-  const filtered = q !== "" || status !== "all";
+  const filtered = q !== "" || status !== "all" || department !== "";
 
   return (
     <div>
@@ -93,8 +99,23 @@ export default async function OrdersPage(props: PageProps<"/orders">) {
           action="/orders"
           defaultValue={q}
           placeholder="دوّر برقم الأوردر أو اسم العميل أو الموبايل"
-          hidden={{ status: status === "all" ? undefined : status, sort: sort === "newest" ? undefined : sort }}
+          hidden={{ status: status === "all" ? undefined : status, sort: sort === "newest" ? undefined : sort, department: department || undefined }}
         />
+        <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] lg:mx-0 lg:flex-wrap lg:px-0" aria-label="فلترة بالقسم">
+          {[{ value: "", label: "كل الأقسام" }, ...DEPARTMENT_KINDS.map((k) => ({ value: k, label: DEPARTMENT_KIND_LABELS[k].ar }))].map((d) => (
+            <Link
+              key={d.value || "all"}
+              href={linkWith({ department: d.value, page: "1" })}
+              aria-current={department === d.value ? "true" : undefined}
+              className={cn(
+                "inline-flex h-9 shrink-0 items-center rounded-full px-3.5 text-[0.82rem] font-semibold transition-colors",
+                department === d.value ? "bg-violet-soft text-violet ring-1 ring-violet/30" : "bg-well text-graphite hover:text-ink",
+              )}
+            >
+              {d.label}
+            </Link>
+          ))}
+        </div>
         <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] lg:mx-0 lg:flex-wrap lg:px-0" aria-label="فلترة بالحالة">
           {filters.map((f) => (
             <Link
@@ -237,7 +258,7 @@ export default async function OrdersPage(props: PageProps<"/orders">) {
             page={result.page}
             pageCount={result.pageCount}
             basePath="/orders"
-            params={{ q: q || undefined, status: status === "all" ? undefined : status, sort: sort === "newest" ? undefined : sort }}
+            params={{ q: q || undefined, status: status === "all" ? undefined : status, sort: sort === "newest" ? undefined : sort, department: department || undefined }}
           />
         </>
       )}

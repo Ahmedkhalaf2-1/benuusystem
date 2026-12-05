@@ -148,6 +148,13 @@ export type CostWorkspace = {
   items: { id: string; label: string; quantity: number; work: string | null; departmentName: string | null }[];
   entries: CostEntryView[];
   totals: { posted: string; draft: string; paid: string };
+  /**
+   * Material issued from INVENTORY to this order (consumption / POS sales, net
+   * of reversals), costed at the moving average of the day it was issued. Already
+   * counted — never to be entered again as a manual cost. Phase 3 posts these
+   * by movement id (exactly once).
+   */
+  inventory: { lines: { movementId: string; date: string; type: string; product: string; quantity: string; unit: string; unitCost: string | null; totalCost: string | null; itemLabel: string | null }[]; total: string; unknownCost: number };
 };
 
 export async function getCostWorkspace(db: DbClient, actor: Actor, orderId: string): Promise<CostWorkspace | null> {
@@ -254,7 +261,27 @@ export async function getCostWorkspace(db: DbClient, actor: Actor, orderId: stri
     items: o.groups.map((g) => ({ id: g.id, label: itemLabel(g.position, g.name), quantity: g.quantity, work: itemWorkSummary({ ...g, measuredQuantity: g.measuredQuantity?.toString() ?? null }, g.quantity), departmentName: g.department?.name ?? null })),
     entries,
     totals: { posted: centsToDecimalString(posted), draft: centsToDecimalString(draft), paid: centsToDecimalString(paidAll) },
+    inventory: await inventoryCostsOf(db, orderId, o.groups),
   };
+}
+
+async function inventoryCostsOf(db: DbClient, orderId: string, groups: { id: string; position: number; name: string | null }[]): Promise<CostWorkspace["inventory"]> {
+  const moves = await db.stockMovement.findMany({
+    where: { orderId, type: { in: ["CONSUMPTION", "POS_SALE", "REVERSAL", "RETURN"] }, OR: [{ type: { not: "REVERSAL" } }, { reversalOf: { type: { in: ["CONSUMPTION", "POS_SALE"] } } }] },
+    orderBy: { createdAt: "asc" },
+    include: { product: { select: { name: true } } },
+  });
+  let total = 0n;
+  let unknownCost = 0;
+  const lines = moves.map((m) => {
+    // Issues are negative quantities; the order's cost is their positive total (reversals / returns subtract).
+    const sign = m.quantity.toString().startsWith("-") ? 1n : -1n;
+    if (m.totalCost === null) unknownCost += 1;
+    else total += sign * toCents(m.totalCost);
+    const g = groups.find((x) => x.id === m.orderGroupId);
+    return { movementId: m.id, date: dateToString(m.movementDate), type: m.type, product: m.product.name, quantity: m.quantity.toString(), unit: m.unit, unitCost: m.unitCost?.toString() ?? null, totalCost: m.totalCost?.toString() ?? null, itemLabel: g ? itemLabel(g.position, g.name) : null };
+  });
+  return { lines, total: centsToDecimalString(total), unknownCost };
 }
 
 // ───────────────────────────── Entries ─────────────────────────────

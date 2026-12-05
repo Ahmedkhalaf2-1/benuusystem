@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { AlarmClock, Calculator, ChevronLeft, HardHat, Landmark, Package, Receipt, ShieldCheck, Truck, UsersRound } from "lucide-react";
+import { AlarmClock, Boxes, Calculator, ChevronLeft, HardHat, Images, Landmark, ListChecks, Package, Receipt, Route, ScrollText, ShieldCheck, Truck, UsersRound } from "lucide-react";
 import { HueIcon, type Hue } from "@/components/ds/primitives";
 import { SoonBadge } from "@/components/coming-soon";
 import { LogoutButton } from "@/components/layout/logout-button";
@@ -20,6 +20,11 @@ const SECTIONS: { key: string; label: string; description: string; icon: typeof 
   { key: "workers", label: "العمال", description: "اليومية والشغل والحساب", icon: HardHat, href: "/workers", permission: "workers:view", hue: "rose" },
   { key: "treasury", label: "الخزنة والحسابات", description: "الفلوس اللي معانا فعلًا في كل حساب", icon: Landmark, href: "/treasury", permission: "treasury:manage", hue: "blue" },
   { key: "presets", label: "المنتجات الجاهزة", description: "اختصارات «منتج جاهز» في الأوردر", icon: Package, href: "/orders/presets", permission: "users:manage", hue: "violet" },
+  { key: "inventory", label: "المخزن", description: "الخامات والمنتجات والأرصدة والاحتياجات والمشتريات", icon: Boxes, href: "/inventory", permission: "inventory:view", hue: "amber" },
+  { key: "dtf", label: "متابعة أوردرات DTF", description: "الأمتار المباعة والمستهلكة والمشتريات", icon: ScrollText, href: "/dtf", permission: "dtf:track", hue: "blue" },
+  { key: "workflows", label: "مراحل الإنتاج", description: "مراحل كل خدمة (للبنود الجديدة)", icon: Route, href: "/settings/workflows", permission: "workflows:configure", hue: "violet" },
+  { key: "designs", label: "أرشيف التصميمات", description: "التصميمات والصور المرفوعة وإعادة استخدامها", icon: Images, href: "/designs", permission: "orders:create", hue: "blue" },
+  { key: "options", label: "الاختيارات", description: "ألوان الخيط، أنواع الفينيل، الأماكن، المقاسات…", icon: ListChecks, href: "/settings/options", permission: "options:manage", hue: "violet" },
   { key: "users", label: "المستخدمين والصلاحيات", description: "مين يشوف إيه ويعمل إيه", icon: ShieldCheck, href: "/users", permission: "users:manage", hue: "violet" },
 ];
 

@@ -9,6 +9,7 @@ import { hashPassword, verifyPassword } from "@/lib/auth/password";
 import { emailSchema, newPasswordSchema, userNameSchema } from "@/lib/validations/auth";
 import { createUser, findUserByEmail } from "@/server/repositories/user-repository";
 import { deleteSessionsForUser } from "@/server/repositories/session-repository";
+import { ROLE_TEMPLATES, ROLE_TEMPLATE_CONFIG } from "@/lib/auth/role-templates";
 import type { Actor } from "./actor";
 import { AUDIT_ACTIONS, recordAudit } from "./audit-service";
 
@@ -46,6 +47,8 @@ export type StaffAccountSummary = {
   assignedOrders: number;
   /** Departments this account has a membership in. */
   departments: number;
+  /** Role template last applied (a label only — never used for authorization). */
+  roleTemplate: string | null;
   createdAt: Date;
 };
 
@@ -61,6 +64,7 @@ export async function listAccounts(db: DbClient, actor: Actor): Promise<StaffAcc
       role: true,
       isActive: true,
       permissions: true,
+      roleTemplate: true,
       createdAt: true,
       _count: { select: { sessions: { where: { expiresAt: { gt: now } } }, orderAccess: { where: { order: { visibility: "SELECTED_STAFF", archivedAt: null } } }, departmentMemberships: true } },
     },
@@ -75,6 +79,7 @@ export async function listAccounts(db: DbClient, actor: Actor): Promise<StaffAcc
     sessions: u._count.sessions,
     assignedOrders: u._count.orderAccess,
     departments: u._count.departmentMemberships,
+    roleTemplate: u.roleTemplate,
     createdAt: u.createdAt,
   }));
 }
@@ -103,6 +108,7 @@ export async function getAccount(db: DbClient, actor: Actor, userId: string): Pr
       isActive: true,
       permissions: true,
       permissionsVersion: true,
+      roleTemplate: true,
       createdAt: true,
       _count: { select: { sessions: { where: { expiresAt: { gt: now } } }, departmentMemberships: true } },
       orderAccess: {
@@ -131,6 +137,7 @@ export async function getAccount(db: DbClient, actor: Actor, userId: string): Pr
     sessions: u._count.sessions,
     assignedOrders,
     departments: u._count.departmentMemberships,
+    roleTemplate: u.roleTemplate,
     createdAt: u.createdAt,
     version: u.permissionsVersion,
     orders: u.orderAccess.map((a) => ({ id: a.order.id, number: a.order.number, title: a.order.title, customerName: a.order.customer.name })),
@@ -210,6 +217,38 @@ export async function updateStaffPermissions(db: PrismaClient, actor: Actor, pay
       await recordAudit(tx, { userId: actor.id, action: AUDIT_ACTIONS.USER_SESSIONS_REVOKED, entityType: "User", entityId: input.userId, metadata: { sessionsRevoked: count, source: SOURCE } });
     }
     return { changed: true, sessionsRevoked: count };
+  });
+}
+
+const templateInputSchema = z.object({ userId: z.uuid(), template: z.enum(ROLE_TEMPLATES), expectedVersion: z.number().int().min(0) });
+
+/**
+ * Applies a role template («قالب الدور») to a STAFF / PARTNER account: its
+ * company permissions become exactly the template's (the owner adjusts them
+ * afterwards). Department memberships are NEVER changed by a template. The
+ * template must match the account role (a PARTNER can only get PARTNER).
+ * Owner only, versioned and audited like any permission change.
+ */
+export async function applyRoleTemplate(db: PrismaClient, actor: Actor, payload: unknown) {
+  requireOwnerActor(actor);
+  const parsed = templateInputSchema.safeParse(payload);
+  if (!parsed.success) throw new AppError("VALIDATION_ERROR", "اختار القالب");
+  const input = parsed.data;
+  const template = ROLE_TEMPLATE_CONFIG[input.template];
+  return db.$transaction(async (tx) => {
+    const row = await lockStaffAccount(tx, actor, input.userId, input.expectedVersion);
+    if (template.role !== row.role) throw new AppError("VALIDATION_ERROR", "القالب ده مش لنوع الحساب ده");
+    const wanted = STAFF_GRANTABLE.filter((k) => (template.permissions as string[]).includes(k));
+    const before = row.role === "STAFF" ? effectiveStaffPermissions(row.permissions) : [];
+    await tx.user.update({ where: { id: input.userId }, data: { permissions: wanted, roleTemplate: template.key, permissionsVersion: { increment: 1 } } });
+    await recordAudit(tx, {
+      userId: actor.id,
+      action: AUDIT_ACTIONS.USER_PERMISSIONS_CHANGED,
+      entityType: "User",
+      entityId: input.userId,
+      metadata: { email: row.email, template: template.key, added: wanted.filter((k) => !before.includes(k)), removed: before.filter((k) => !wanted.includes(k)), after: wanted, source: SOURCE },
+    });
+    return { changed: true };
   });
 }
 
