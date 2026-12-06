@@ -3,6 +3,7 @@ import Link from "next/link";
 import { cookies } from "next/headers";
 import { AlertTriangle, CalendarRange, CheckCircle2, ChevronLeft, Factory, HandCoins, Info, Plus, ReceiptText, Truck, UserCheck, type LucideIcon } from "lucide-react";
 import { BarList, PairedColumns } from "@/components/dashboard/charts";
+import { DepartmentSelect } from "@/components/dashboard/department-select";
 import { RememberDashboardFilters } from "@/components/dashboard/remember-filters";
 import { requireUser } from "@/lib/auth/current-user";
 import { hasPermission } from "@/lib/auth/permissions";
@@ -13,6 +14,7 @@ import { greetingAr } from "@/lib/format";
 import { formatMoneyString } from "@/lib/money";
 import { formatNumber } from "@/lib/numbers";
 import { formatOrderNumber } from "@/lib/orders/labels";
+import { DEPARTMENT_KINDS, type DepartmentKind } from "@/lib/orders/services";
 import { cn } from "@/lib/utils";
 import { getDashboard, type Dashboard, type Kpi, type MoneyKpi, type UnitQty } from "@/server/services/dashboard-service";
 
@@ -113,6 +115,10 @@ function Chip({ href, active, children }: { href: string; active: boolean; child
   );
 }
 
+/** Dropdown order and names: الكل, then the five departments, then legacy departments (history only). */
+const DEPT_LABEL: Record<DepartmentKind, string> = { EMBROIDERY: "التطريز", PRINTING: "الطباعة", PAPER_PRINTING: "طباعة الورق", MANUFACTURING: "التصنيع للغير", POINT_OF_SALE: "نقطة البيع" };
+const scopeRank = (s: { key: string; kind: DepartmentKind | null }) => (s.key === "all" ? -1 : s.kind ? DEPARTMENT_KINDS.indexOf(s.kind) : DEPARTMENT_KINDS.length);
+
 function parseQuery(raw: string | undefined): Record<string, string> {
   if (!raw) return {};
   try {
@@ -143,12 +149,25 @@ export default async function DashboardPage(props: PageProps<"/dashboard">) {
     hasPermission(user, "work:record") && hasPermission(user, "workers:view") && { href: "/workers", label: "حضور العمال", icon: UserCheck },
   ].filter(Boolean) as QuickAction[];
 
+  const pulse = data ? (["NEW", "IN_PROGRESS", "ready"] as const).map((key) => data.orders.kpis.find((k) => k.key === key)).filter((k): k is Kpi => !!k) : [];
   const header = (
     <section aria-labelledby="hello" className="stage animate-settle relative overflow-hidden rounded-2xl p-5 text-on-panel sm:p-6">
       <p className="text-sm text-on-panel-muted">{TODAY.format(new Date())}</p>
       <h1 id="hello" className="mt-1 font-display text-[1.75rem] leading-tight font-semibold tracking-[-0.02em]">
         {greetingAr(new Date())} يا {firstName}
       </h1>
+      {pulse.length > 0 && (
+        <ul className="mt-5 grid grid-cols-3 gap-2" data-testid="dashboard-pulse">
+          {pulse.map((k) => (
+            <li key={k.key}>
+              <Link href={k.href} className="flex h-full flex-col rounded-2xl bg-panel-2 px-3 py-3 ring-1 ring-panel-line transition-colors hover:bg-panel-line">
+                <span className="tabular font-display text-[1.9rem] leading-none font-semibold">{formatNumber(k.value)}</span>
+                <span className="mt-1.5 text-xs leading-tight text-on-panel-muted">{k.label}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
       {!data && (
         <p className="mt-3 max-w-[34ch] text-[0.95rem] leading-relaxed text-on-panel-muted" data-testid="no-order-access">
           {actions.length > 0 ? "الإجراءات المتاحة لحسابك تحت." : "حسابك لسه مالوش صلاحيات. كلّم المدير يحدد لك اللي تقدر تشوفه وتعمله."}
@@ -206,18 +225,17 @@ export default async function DashboardPage(props: PageProps<"/dashboard">) {
     <div className="space-y-7">
       <RememberDashboardFilters query={currentQuery} />
       {header}
+      {quick}
 
       {/* Filters: scope (department), period, work type — one row each, scrollable on phones. */}
       <section aria-label="فلاتر لوحة التحكم" className="space-y-2.5">
         {data.scopes.length > 1 && (
-          <nav aria-label="القسم" className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] lg:mx-0 lg:flex-wrap lg:px-0">
-            {data.scopes.map((s) => (
-              <Chip key={s.key} href={href({ scope: s.key, work: undefined })} active={s.key === data.scope.key}>
-                {s.name}
-                {s.legacy && s.key !== "all" ? " (قديم)" : ""}
-              </Chip>
-            ))}
-          </nav>
+          <DepartmentSelect
+            value={data.scope.key}
+            options={[...data.scopes]
+              .sort((a, b) => scopeRank(a) - scopeRank(b))
+              .map((s) => ({ key: s.key, label: s.key === "all" ? "الكل" : s.kind ? DEPT_LABEL[s.kind] : `${s.name} (قديم)`, href: href({ scope: s.key, work: undefined }) }))}
+          />
         )}
         <nav aria-label="الفترة" className="-mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] lg:mx-0 lg:flex-wrap lg:px-0">
           <CalendarRange className="size-4 shrink-0 text-graphite" aria-hidden="true" />
@@ -264,8 +282,6 @@ export default async function DashboardPage(props: PageProps<"/dashboard">) {
           </nav>
         )}
       </section>
-
-      {quick}
 
       {/* Alerts: actionable, each opens the records behind it. */}
       {data.alerts.length > 0 && (
