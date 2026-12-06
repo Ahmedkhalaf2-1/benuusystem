@@ -15,7 +15,7 @@ const select = "h-11 w-full rounded-xl border border-input bg-surface px-3 text-
  * «+ منتج جديد» (§3.7): adds an inventory product without leaving the order.
  * Stock (if any) is still received from the inventory screen.
  */
-export function QuickProduct({ raw, units, sizes, onCreated }: { raw: boolean; units: string[]; sizes: string[]; onCreated: (p: ProductOption) => void }) {
+export function QuickProduct({ raw, units, sizes, onCreated, materialKind, label = "منتج جديد" }: { raw: boolean; units: string[]; sizes: string[]; onCreated: (p: ProductOption) => void; /** Paper printing material (ورق DTF / فينيل): created already marked as such. */ materialKind?: string; label?: string }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [unit, setUnit] = useState(units[0] ?? "PIECE");
@@ -27,14 +27,14 @@ export function QuickProduct({ raw, units, sizes, onCreated }: { raw: boolean; u
   if (!open)
     return (
       <button type="button" onClick={() => setOpen(true)} className="mt-2 inline-flex min-h-10 items-center gap-1 rounded-xl border border-dashed border-line px-3 text-sm font-semibold hover:bg-well">
-        <Plus className="size-4" aria-hidden="true" /> منتج جديد
+        <Plus className="size-4" aria-hidden="true" /> {label}
       </button>
     );
 
   const save = () =>
     start(async () => {
       setMessage(undefined);
-      const r = await quickCreateProductAction({ name, classification: raw ? "RAW_MATERIAL" : "PRODUCT_FOR_SALE", unit, availability, sizes: withSizes && !raw ? sizes : [] });
+      const r = await quickCreateProductAction({ name, classification: raw ? "RAW_MATERIAL" : "PRODUCT_FOR_SALE", unit, availability, sizes: withSizes && !raw ? sizes : [], ...(materialKind ? { materialKind } : {}) });
       if ("product" in r) {
         onCreated(r.product);
         setOpen(false);
@@ -44,7 +44,7 @@ export function QuickProduct({ raw, units, sizes, onCreated }: { raw: boolean; u
 
   return (
     <div className="mt-2 space-y-2 rounded-2xl bg-well p-3" data-testid="quick-product">
-      <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} placeholder="اسم المنتج" aria-label="اسم المنتج الجديد" />
+      <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} placeholder={materialKind ? "اسم الخامة (مثلاً ورق DTF 60 سم)" : "اسم المنتج"} aria-label="اسم المنتج الجديد" />
       <div className="grid grid-cols-2 gap-2">
         <select value={availability} onChange={(e) => setAvailability(e.target.value)} className={select} aria-label="طريقة التوفير">
           {AVAILABILITY.map((a) => (

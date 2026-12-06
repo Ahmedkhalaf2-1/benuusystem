@@ -337,7 +337,24 @@ export function ItemBuilder({
                     ))}
                   </select>
                 </Field>
-                {materials.length === 0 && <p className="text-sm text-destructive">مفيش خامة {cfg.label} في المخزن — ضيفها من «المخزن» الأول.</p>}
+                {materials.length === 0 && (
+                  <p className="text-sm text-destructive">
+                    مفيش خامة {cfg.label} في المخزن. {ctx.canAddProducts ? "ضيفها من هنا" : "ضيفها من «المخزن»"} — وفي المخزن لازم «خامة ورق طباعة» تبقى «{cfg.material === "DTF_PAPER" ? "ورق DTF" : "فينيل"}» والوحدة بالمتر، حتى لو «حسب الطلب».
+                  </p>
+                )}
+                {ctx.canAddProducts && (
+                  <QuickProduct
+                    raw
+                    units={["LINEAR_METER"]}
+                    sizes={[]}
+                    materialKind={cfg.material}
+                    label={`خامة ${cfg.label} جديدة`}
+                    onCreated={(p) => {
+                      ctx.onProductCreated(p);
+                      set({ paper: { ...item.paper, productId: p.id } });
+                    }}
+                  />
+                )}
                 {chosen && meters > 0 && (
                   <p className="text-sm">
                     المطلوب <b className="tabular">{meters.toFixed(3).replace(/\.?0+$/, "")}</b> متر · المتاح <b className="tabular">{avail}</b>

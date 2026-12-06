@@ -99,11 +99,11 @@ export async function updateOrderAccessAction(_prev: ActionResult | null, formDa
  * product (inventory:manage, same validation and audit as the inventory
  * screen) and returns it as the order form lists products. No stock is added.
  */
-export async function quickCreateProductAction(input: { name: unknown; classification: unknown; unit: unknown; availability: unknown; sizes: unknown }): Promise<{ ok: true; product: ProductOption } | ActionResult> {
+export async function quickCreateProductAction(input: { name: unknown; classification: unknown; unit: unknown; availability: unknown; sizes: unknown; materialKind?: unknown }): Promise<{ ok: true; product: ProductOption } | ActionResult> {
   const user = await requireUser();
   let product: ProductOption | null = null;
   const failure = await toActionResult(async () => {
-    const { productId } = await createProduct(prisma, user, { name: input.name, classification: input.classification, unit: input.unit, availability: input.availability, sizes: input.sizes });
+    const { productId } = await createProduct(prisma, user, { name: input.name, classification: input.classification, unit: input.unit, availability: input.availability, sizes: input.sizes, materialKind: input.materialKind ?? null });
     const row = await prisma.productPreset.findUniqueOrThrow({ where: { id: productId }, select: { id: true, name: true, unit: true, sizes: true, availability: true, classification: true, materialKind: true } });
     product = { ...row, available: {} };
   });
