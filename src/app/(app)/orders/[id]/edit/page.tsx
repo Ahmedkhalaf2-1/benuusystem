@@ -59,6 +59,7 @@ export default async function EditOrderPage(props: PageProps<"/orders/[id]/edit"
           products={await listActiveProducts(prisma, user)}
           activeKinds={await listActiveDepartmentKinds(prisma, user)}
           canAddOptions={hasPermission(user, "options:add")}
+          canAddProducts={hasPermission(user, "inventory:manage")}
           knownDesigns={[...order.attachments, ...order.groups.flatMap((g) => g.service?.designs ?? [])]}
           access={access ? { staff: await listAssignableStaff(prisma, user), initial: { visibility: access.visibility, userIds: access.userIds }, version: access.version } : undefined}
         />

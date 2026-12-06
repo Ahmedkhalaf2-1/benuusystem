@@ -98,8 +98,8 @@ describe.skipIf(!hasTestDatabase)("multi-department orders (PostgreSQL)", () => 
     expect(g.operations).toEqual(["EMBROIDERY"]);
     expect(g.service!.type).toBe("EMBROIDERY");
     expect(g.service!.lines).toEqual([
-      { label: "نوع الخيط", value: "خيط بوليستر" },
       { label: "ألوان الخيط", value: "أبيض، دهبي" },
+      { label: "نوع الخيط", value: "خيط بوليستر" },
     ]);
     expect(g.sizes.map((s) => [s.label, s.quantity])).toEqual([["S", 30], ["M", 70]]);
     expect(g.service!.placements.map((p) => p.label)).toEqual(["صدر شمال"]);

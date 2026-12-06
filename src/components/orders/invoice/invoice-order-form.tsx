@@ -33,6 +33,8 @@ type Common = {
   products: ProductOption[];
   activeKinds: DepartmentKind[];
   canAddOptions: boolean;
+  /** «+ منتج جديد» on point-of-sale items (inventory:manage). */
+  canAddProducts?: boolean;
   /** Designs already linked (edit) — metadata for thumbnails. */
   knownDesigns?: PickedDesign[];
   access?: { staff: AssignableStaff[]; initial: OrderAccessValue; version?: number };
@@ -82,6 +84,7 @@ function splitErrors(fieldErrors: Record<string, string[] | string>) {
 export function InvoiceOrderForm(props: Props) {
   const [draft, setDraft] = useState<InvoiceDraft>(props.initial);
   const [options, setOptions] = useState<OptionView[]>(props.options);
+  const [products, setProducts] = useState<ProductOption[]>(props.products);
   const [designs, setDesigns] = useState<Record<string, PickedDesign>>(() => Object.fromEntries((props.knownDesigns ?? []).map((d) => [d.id, d])));
   const [editing, setEditing] = useState<{ index: number; item: ItemDraft } | null>(props.initial.items.length === 0 ? { index: 0, item: newItemDraft() } : null);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -109,12 +112,14 @@ export function InvoiceOrderForm(props: Props) {
   const customerId = draft.customer?.mode === "existing" ? draft.customer.id : undefined;
   const ctx: BuilderContext = {
     options,
-    products: props.products,
+    products,
     activeKinds: props.activeKinds,
     garmentItems: draft.items
       .map((it, i) => ({ ref: itemRef(it), position: i + 1, label: it.name || (it.serviceType ? SERVICE_CONFIG[it.serviceType].label : ""), serviceType: it.serviceType }))
       .filter((x) => x.serviceType === "GARMENT" && x.ref !== (editing ? itemRef(editing.item) : "")),
     canAddOptions: props.canAddOptions,
+    canAddProducts: props.canAddProducts ?? false,
+    onProductCreated: (p) => setProducts((list) => (list.some((x) => x.id === p.id) ? list : [...list, p])),
     customerId,
     designs,
     onDesigns,

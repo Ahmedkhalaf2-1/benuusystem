@@ -3,6 +3,8 @@ import type { PrismaClient } from "@/generated/prisma/client";
 import { assertPermission, hasPermission } from "@/lib/auth/permissions";
 import type { DbClient, DbTransaction } from "@/lib/db/prisma";
 import { AppError } from "@/lib/errors";
+import { normalizeDigits } from "@/lib/numbers";
+import { MAX_UPLOAD_BYTES, sniffFileType, storeFile } from "@/server/storage/file-storage";
 import { isServiceType, SERVICE_CONFIG } from "@/lib/orders/services";
 import type { Actor } from "./actor";
 import { AUDIT_ACTIONS, recordAudit } from "./audit-service";
@@ -119,6 +121,53 @@ export async function changeStage(db: PrismaClient, actor: Actor, payload: unkno
     await tx.itemWorkflowEvent.create({ data: { stageId: stage.id, fromStatus: from, toStatus: to, notes: input.notes ?? null, byId: actor.id } });
     await recordAudit(tx, { userId: actor.id, action: AUDIT_ACTIONS.WORKFLOW_STAGE_CHANGED, entityType: "ItemWorkflowStage", entityId: stage.id, metadata: { orderId: stage.orderGroup.orderId, orderGroupId: stage.orderGroup.id, stage: stage.code, from, to, ...(scope ? { departmentId: scope.departmentId, via: "department" } : {}) } });
     return { status: to };
+  });
+}
+
+/**
+ * «صورة للمرحلة»: one photo or PDF attached to a production stage by whoever
+ * may move that stage (same access rule as changeStage). The file is stored
+ * like any design (validated by magic bytes, ≤ 8 MB, private) and linked to
+ * the order item, so everyone who can see the item can see the photo.
+ */
+export async function attachStagePhoto(db: PrismaClient, actor: Actor, stageId: string, file: { bytes: Uint8Array; name: string }, scope?: { departmentId: string }) {
+  if (!z.uuid().safeParse(stageId).success) throw new AppError("NOT_FOUND", "المرحلة مش موجودة");
+  if (scope) await requireDepartment(db, actor, scope.departmentId, "record");
+  else assertPermission(actor, "production:record");
+  if (file.bytes.byteLength === 0) throw new AppError("VALIDATION_ERROR", "الملف فاضي", { fieldErrors: { file: ["الملف فاضي"] } });
+  if (file.bytes.byteLength > MAX_UPLOAD_BYTES) throw new AppError("VALIDATION_ERROR", "الملف أكبر من 8 ميجا", { fieldErrors: { file: ["الملف أكبر من 8 ميجا"] } });
+  const type = sniffFileType(file.bytes);
+  if (!type) throw new AppError("VALIDATION_ERROR", "نوع الملف مش مسموح — صور (PNG / JPG / WEBP / GIF) أو PDF بس", { fieldErrors: { file: ["نوع الملف مش مسموح"] } });
+  const stage = await db.itemWorkflowStage.findUnique({ where: { id: stageId }, include: { orderGroup: { select: { id: true, orderId: true, departmentId: true, serviceType: true, order: { select: { customerId: true, archivedAt: true, hiddenFromDepartments: true } } } } } });
+  if (!stage || stage.orderGroup.order.archivedAt) throw new AppError("NOT_FOUND", "المرحلة مش موجودة");
+  if (scope) {
+    const grant = await requireDepartment(db, actor, scope.departmentId, "record");
+    if (!itemInGrant(stage.orderGroup, grant) || (stage.orderGroup.order.hiddenFromDepartments && !grant.includeHidden)) throw new AppError("NOT_FOUND", "المرحلة مش موجودة");
+  } else if (!(await canAccessOrder(db, actor, stage.orderGroup.orderId))) {
+    throw new AppError("NOT_FOUND", "المرحلة مش موجودة");
+  }
+  if (stage.attachmentIds.length >= 10) throw new AppError("VALIDATION_ERROR", "أقصى حاجة 10 صور للمرحلة");
+  const originalName = normalizeDigits(file.name || "file").replace(/[\u0000-\u001f/\\]/g, "").slice(0, 200) || "file";
+  const stored = await storeFile(file.bytes, type);
+  return db.$transaction(async (tx) => {
+    const asset = await tx.designAsset.create({
+      data: {
+        title: `${stage.label} — ${originalName.replace(/\.[a-z0-9]{1,5}$/i, "")}`.slice(0, 120),
+        kind: "ATTACHMENT",
+        customerId: stage.orderGroup.order.customerId,
+        storageKey: stored.key,
+        sha256: stored.sha256,
+        mimeType: type.mime,
+        sizeBytes: file.bytes.byteLength,
+        originalName,
+        uploadedById: actor.id,
+      },
+      select: { id: true },
+    });
+    await tx.orderDesignLink.create({ data: { orderId: stage.orderGroup.orderId, orderGroupId: stage.orderGroup.id, designAssetId: asset.id, position: 1000 + stage.attachmentIds.length, createdById: actor.id } });
+    await tx.itemWorkflowStage.update({ where: { id: stage.id }, data: { attachmentIds: { push: asset.id }, version: { increment: 1 } } });
+    await recordAudit(tx, { userId: actor.id, action: AUDIT_ACTIONS.DESIGN_UPLOADED, entityType: "DesignAsset", entityId: asset.id, metadata: { stageId: stage.id, stage: stage.code, orderId: stage.orderGroup.orderId, orderGroupId: stage.orderGroup.id, mimeType: type.mime, sizeBytes: file.bytes.byteLength, sha256: stored.sha256, ...(scope ? { departmentId: scope.departmentId, via: "department" } : {}) } });
+    return { id: asset.id };
   });
 }
 

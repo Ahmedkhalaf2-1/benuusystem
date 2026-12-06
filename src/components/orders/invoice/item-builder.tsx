@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatMoney } from "@/lib/money";
 import { parseWholeNumber } from "@/lib/numbers";
-import type { OptionView } from "@/lib/options/categories";
+import type { OptionCategory, OptionView } from "@/lib/options/categories";
 import { DEPARTMENT_KIND_LABELS, DEPARTMENT_KINDS, SERVICE_CONFIG, servicesOf, type DepartmentKind, type ServiceType } from "@/lib/orders/services";
 import { SALE_UNIT_LABELS, isFractionalUnit } from "@/lib/orders/work-kinds";
 import { OPTION_CATEGORY_CONFIG } from "@/lib/options/categories";
@@ -17,6 +17,7 @@ import { SizeGrid } from "../size-grid";
 import { itemLinePreview, newItemDraft, type ItemDraft } from "./draft";
 import { DesignPicker, type PickedDesign } from "./design-picker";
 import { OptionField } from "./option-field";
+import { QuickProduct } from "./quick-product";
 import type { ProductOption } from "@/server/services/product-preset-service";
 
 const DEPARTMENT_ICONS: Record<DepartmentKind, LucideIcon> = { EMBROIDERY: Layers, PRINTING: Printer, PAPER_PRINTING: ScrollText, MANUFACTURING: Factory, POINT_OF_SALE: Store };
@@ -29,6 +30,8 @@ export type BuilderContext = {
   /** Operational departments that exist and are active. */
   activeKinds: DepartmentKind[];
   canAddOptions: boolean;
+  canAddProducts: boolean;
+  onProductCreated: (product: ProductOption) => void;
   customerId?: string;
   designs: Record<string, PickedDesign>;
   onDesigns: (designs: PickedDesign[]) => void;
@@ -148,6 +151,17 @@ export function ItemBuilder({
                     </option>
                   ))}
               </select>
+              {ctx.canAddProducts && (
+                <QuickProduct
+                  raw={item.serviceType === "RAW_MATERIAL"}
+                  units={cfg.units}
+                  sizes={ctx.options.filter((o) => o.category === "SIZE" && o.isActive).map((o) => o.labelAr)}
+                  onCreated={(p) => {
+                    ctx.onProductCreated(p);
+                    set({ productPresetId: p.id, name: item.name || p.name, unit: p.unit, sizesOn: p.sizes.length > 0, sizes: [] });
+                  }}
+                />
+              )}
             </Field>
           )}
           {cfg.materialName && (
@@ -156,8 +170,9 @@ export function ItemBuilder({
             </Field>
           )}
 
-          {/* 3. The service's own questions */}
-          {cfg.fields.map((f) => {
+          {/* 3. The service's own questions, one step at a time: a question
+              shows once every required question before it is answered (§3.2). */}
+          {cfg.fields.slice(0, nextQuestion(cfg.fields, item.spec) + 1).map((f) => {
             const path = `spec.${f.key}`;
             if (f.type === "option" || f.type === "options") {
               const raw = item.spec[f.key];
@@ -401,4 +416,24 @@ export function ItemBuilder({
       </div>
     </section>
   );
+}
+
+/**
+ * Index of the last question to show: the first required question still
+ * unanswered (all answered: the last one). A shown question whose choices
+ * depend on a later parent question (thread colour → thread type) also shows
+ * that parent, so the form can never lock itself.
+ */
+function nextQuestion(fields: { key: string; required: boolean; type: string; category?: string }[], spec: Record<string, unknown>): number {
+  const i = fields.findIndex((f) => {
+    const v = spec[f.key];
+    return f.required && !(Array.isArray(v) ? v.length > 0 : typeof v === "string" ? v.trim() !== "" : v != null);
+  });
+  let last = i === -1 ? fields.length - 1 : i;
+  for (const f of fields.slice(0, last + 1)) {
+    const parent = f.category ? OPTION_CATEGORY_CONFIG[f.category as OptionCategory]?.parentCategory : undefined;
+    const p = parent ? fields.findIndex((x) => x.category === parent) : -1;
+    if (p > last) last = p;
+  }
+  return last;
 }

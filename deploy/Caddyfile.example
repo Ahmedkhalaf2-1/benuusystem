@@ -6,9 +6,10 @@
 erp.example.com {
 	encode zstd gzip
 
-	# Login and forms are small; refuse oversized bodies before they reach the app.
+	# Refuse oversized bodies before they reach the app. Uploads (designs,
+	# stage photos, payment proofs, receipts) are up to 8 MB plus form overhead.
 	request_body {
-		max_size 2MB
+		max_size 10MB
 	}
 
 	# Caddy replaces any client-supplied X-Forwarded-For with the real client

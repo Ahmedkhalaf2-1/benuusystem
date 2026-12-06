@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -12,6 +12,7 @@ import { setDepartmentMembership } from "@/server/services/department-service";
 import { canAccessDesign, listDesigns, readDesignFile, updateDesign, uploadDesign } from "@/server/services/design-service";
 import { createOption, listOptions, optionUsage, updateOption } from "@/server/services/option-service";
 import { createOrder, getOrderDetails, updateOrder } from "@/server/services/order-service";
+import { attachStagePhoto } from "@/server/services/workflow-service";
 import { createTestPrisma, createTestUser, hasTestDatabase, LEGACY_STAFF_PERMISSIONS, migrateTestDatabase, resetDatabase } from "../support/test-db";
 
 /** Configurable options (5, 6, 7) and the design archive (11). */
@@ -83,12 +84,12 @@ describe.skipIf(!hasTestDatabase)("configurable options & design archive (Postgr
       receivedDate: TODAY,
       deliveryDate: "2099-12-31",
     });
-    expect((await getOrderDetails(db, owner, orderId))!.groups[0]!.service!.lines[1]).toEqual({ label: "ألوان الخيط", value: "تركواز" });
+    expect((await getOrderDetails(db, owner, orderId))!.groups[0]!.service!.lines[0]).toEqual({ label: "ألوان الخيط", value: "تركواز" });
     expect((await optionUsage(db, owner)).get(option.id)).toBe(1);
-    // Without the permission: refused. Settings-only categories: refused inline.
+    // Without the permission: refused. DTF pass has its own «+ Add New Pass» (§3.4).
     const plain = await createTestUser(db, "STAFF", undefined, LEGACY_STAFF_PERMISSIONS);
     await expect(createOption(db, plain, { category: "THREAD_COLOR", labelAr: "بني" })).rejects.toMatchObject({ code: "FORBIDDEN" });
-    await expect(createOption(db, sales, { category: "DTF_PASS", labelAr: "8 Pass" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect((await createOption(db, sales, { category: "DTF_PASS", labelAr: "8 Pass" })).created).toBe(true);
     await expect(updateOption(db, sales, { id: option.id, labelAr: "تركوازي" })).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 
@@ -204,5 +205,46 @@ describe.skipIf(!hasTestDatabase)("configurable options & design archive (Postgr
     // Unknown / malformed ids look the same as hidden ones.
     expect(await canAccessDesign(db, owner, randomUUID())).toBe(false);
     expect(await canAccessDesign(db, owner, "../../etc/passwd")).toBe(false);
+  });
+
+  it("stage photos: the DTF technician attaches a photo to a DTF stage; it is linked to the item and stays inside the work type", async () => {
+    const { orderId } = await dtfOrder(owner);
+    const stage = await db.itemWorkflowStage.findFirstOrThrow({ where: { orderGroup: { orderId } }, orderBy: { position: "asc" } });
+    const printing = (await db.department.findFirstOrThrow({ where: { kind: "PRINTING" } })).id;
+    const dtfTech = await createTestUser(db, "STAFF", undefined, []);
+    const vinylTech = await createTestUser(db, "STAFF", undefined, []);
+    await setDepartmentMembership(db, owner, { userId: dtfTech.id, departmentId: printing, canViewWork: true, canViewMoney: false, canRecordProduction: true, workTypes: ["DTF"] });
+    await setDepartmentMembership(db, owner, { userId: vinylTech.id, departmentId: printing, canViewWork: true, canViewMoney: false, canRecordProduction: true, workTypes: ["VINYL"] });
+
+    const { id } = await attachStagePhoto(db, dtfTech, stage.id, { bytes: png("stage"), name: "cut.png" }, { departmentId: printing });
+    const after = await db.itemWorkflowStage.findUniqueOrThrow({ where: { id: stage.id } });
+    expect(after.attachmentIds).toEqual([id]);
+    expect(after.version).toBe(stage.version + 1);
+    expect(await db.orderDesignLink.count({ where: { designAssetId: id, orderGroupId: stage.orderGroupId } })).toBe(1);
+    expect(await canAccessDesign(db, dtfTech, id)).toBe(true);
+    expect(await canAccessDesign(db, vinylTech, id)).toBe(false);
+    expect(await db.auditLog.count({ where: { entityId: id } })).toBe(1);
+
+    // Other work types, no access, bad files: refused, nothing stored.
+    await expect(attachStagePhoto(db, vinylTech, stage.id, { bytes: png("x"), name: "x.png" }, { departmentId: printing })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(attachStagePhoto(db, await createTestUser(db, "STAFF", undefined, []), stage.id, { bytes: png("y"), name: "y.png" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(attachStagePhoto(db, owner, stage.id, { bytes: new TextEncoder().encode("<svg/>"), name: "a.svg" })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    await expect(attachStagePhoto(db, owner, randomUUID(), { bytes: png("z"), name: "z.png" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect((await db.itemWorkflowStage.findUniqueOrThrow({ where: { id: stage.id } })).attachmentIds).toHaveLength(1);
+  });
+
+  it("spec option additions migration: adds Silk / Blue / Green / Boxy once, never duplicating an owner's own choice", async () => {
+    // The owner already added «Blue» (English label) before the migration.
+    await createOption(db, owner, { category: "VINYL_COLOR", labelAr: "Blue" });
+    const migration = readFileSync(path.join(process.cwd(), "prisma/migrations/20261230090000_spec_option_additions/migration.sql"), "utf8");
+    await db.$executeRawUnsafe(migration);
+    await db.$executeRawUnsafe(migration); // re-running adds nothing
+    const codes = async (category: string) => (await db.optionValue.findMany({ where: { category }, select: { code: true, labelEn: true } })).map((o) => o.code);
+    expect(await codes("THREAD_TYPE")).toContain("SILK");
+    expect(await codes("VINYL_COLOR")).toContain("GREEN");
+    expect(await codes("VINYL_COLOR")).not.toContain("BLUE");
+    expect(await codes("FIT")).toContain("BOXY");
+    expect(await db.optionValue.count({ where: { category: "VINYL_COLOR", normalizedLabel: { in: ["blue", "ازرق"] } } })).toBe(1);
+    expect(await db.optionValue.count({ where: { code: { in: ["SILK", "GREEN", "BOXY"] } } })).toBe(3);
   });
 });

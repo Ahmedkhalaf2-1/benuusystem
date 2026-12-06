@@ -3,6 +3,7 @@
 import { CheckCircle2, Circle, CircleDot, Lock } from "lucide-react";
 import { consumeAction, handoverAction, placementHandoverAction, shortageAction, stageAction } from "@/app/(app)/inventory/actions";
 import { ActionForm, Inline, inputClass } from "@/components/inventory/action-form";
+import { StagePhotos } from "@/components/production/stage-photos";
 import { formatDateTimeAr, todayDateString } from "@/lib/dates";
 import { decimalToMilli, formatStock } from "@/lib/inventory/config";
 import { formatNumber } from "@/lib/numbers";
@@ -98,6 +99,7 @@ export function ItemOperationsCard({ orderId, item, can, departmentId }: { order
                         <input type="hidden" name="stageId" value={s.id} />
                         <input type="hidden" name="action" value="complete" />
                         <input type="hidden" name="expectedVersion" value={s.version} />
+                        <input name="notes" maxLength={500} placeholder="ملاحظات (اختياري)" aria-label={`ملاحظات ${s.label}`} className={cn(inputClass, "h-9 text-sm")} />
                       </ActionForm>
                     </div>
                   )}
@@ -109,6 +111,7 @@ export function ItemOperationsCard({ orderId, item, can, departmentId }: { order
                   </p>
                 )}
                 {s.notes && <p className="text-xs">{s.notes}</p>}
+                <StagePhotos stageId={s.id} ids={s.attachmentIds} canAdd={can.stages} departmentId={departmentId} />
               </li>
             ))}
           </ol>

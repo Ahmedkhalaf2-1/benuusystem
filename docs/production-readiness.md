@@ -116,7 +116,7 @@ The results were then verified against a running production build (§8).
 ## 5. Deployment architecture
 
 ```
-Internet ──443──▶ Caddy (TLS, HTTP→HTTPS, gzip/zstd, 2 MB body limit)
+Internet ──443──▶ Caddy (TLS, HTTP→HTTPS, gzip/zstd, 10 MB body limit)
                     │ reverse_proxy 127.0.0.1:$PORT
                     ▼
            systemd: benuuprint.service  (user benuuprint, hardened sandbox)

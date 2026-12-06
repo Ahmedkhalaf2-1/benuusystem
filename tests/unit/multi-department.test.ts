@@ -4,7 +4,7 @@ import { PERMISSIONS, STAFF_GRANTABLE, effectiveStaffPermissions } from "@/lib/a
 import { PERMISSION_INFO } from "@/lib/auth/permission-catalog";
 import { ROLE_TEMPLATE_CONFIG, ROLE_TEMPLATES, templatesForRole } from "@/lib/auth/role-templates";
 import { todayDateString } from "@/lib/dates";
-import { normalizeOptionLabel, OPTION_CATEGORIES, OPTION_CATEGORY_CONFIG, SEED_OPTIONS } from "@/lib/options/categories";
+import { normalizeOptionLabel, OPTION_CATEGORIES, OPTION_CATEGORY_CONFIG, SEED_OPTIONS, SPEC_OPTION_ADDITIONS } from "@/lib/options/categories";
 import { legacyServiceType, SERVICE_CONFIG, SERVICE_TYPES, serviceSummary, specLines } from "@/lib/orders/services";
 import { SALE_UNITS } from "@/lib/orders/work-kinds";
 import { createOrderSchema, normalizeOrderCode } from "@/lib/validations/order";
@@ -54,6 +54,20 @@ describe("service catalog (five departments)", () => {
     expect(new Set(keys).size).toBe(keys.length);
     expect(new Set(SEED_OPTIONS.map((o) => `${o.category}|${o.code}`)).size).toBe(SEED_OPTIONS.length);
     for (const c of OPTION_CATEGORIES) if (OPTION_CATEGORY_CONFIG[c].parentCategory) expect(OPTION_CATEGORIES).toContain(OPTION_CATEGORY_CONFIG[c].parentCategory);
+  });
+
+  it("requirements document: Silk thread, Blue / Green vinyl, Boxy fit, «+» on DTF pass, colour asked first, images on every item", () => {
+    const all = [...SEED_OPTIONS, ...SPEC_OPTION_ADDITIONS];
+    const en = (c: string) => all.filter((o) => o.category === c).map((o) => o.labelEn);
+    expect(en("THREAD_TYPE")).toEqual(expect.arrayContaining(["Silk", "Cotton"]));
+    expect(en("VINYL_COLOR")).toEqual(expect.arrayContaining(["Red", "Black", "Blue", "Green"]));
+    expect(en("FIT")).toEqual(expect.arrayContaining(["Oversize", "Boxy Fit"]));
+    const keys = all.map((o) => `${o.category}|${normalizeOptionLabel(o.labelAr)}`);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(new Set(all.map((o) => `${o.category}|${o.code}`)).size).toBe(all.length);
+    for (const c of OPTION_CATEGORIES) expect(OPTION_CATEGORY_CONFIG[c].inlineAdd).toBe(true);
+    expect(SERVICE_CONFIG.EMBROIDERY.fields[0]).toMatchObject({ category: "THREAD_COLOR" });
+    for (const s of SERVICE_TYPES) expect(SERVICE_CONFIG[s].designs).toBe(true);
   });
 
   it("normalizes option labels for duplicate detection only", () => {

@@ -80,6 +80,7 @@ export default async function NewOrderPage(props: PageProps<"/orders/new">) {
         products={products}
         activeKinds={activeKinds}
         canAddOptions={hasPermission(user, "options:add")}
+        canAddProducts={hasPermission(user, "inventory:manage")}
         accounts={accounts}
         treasuryCutover={treasury.cutover}
         // Owner picks who sees the order; new orders start private. A staff

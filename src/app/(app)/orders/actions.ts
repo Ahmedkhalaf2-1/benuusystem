@@ -8,7 +8,9 @@ import type { CreateOrderPayload, UpdateOrderPayload } from "@/lib/validations/o
 import { archiveOrder, restoreOrder } from "@/server/services/order-archive-service";
 import { createOrder, updateOrder } from "@/server/services/order-service";
 import { updateOrderAccess } from "@/server/services/order-visibility-service";
+import { createProduct } from "@/server/services/inventory-service";
 import { recordPayment, voidPayment } from "@/server/services/payment-service";
+import type { ProductOption } from "@/server/services/product-preset-service";
 
 /** Called with a plain object from the order form (groups make FormData awkward). */
 /** `access`: «ظهور الأوردر للعمال» — only honoured for the owner (the service enforces it). */
@@ -90,4 +92,21 @@ export async function updateOrderAccessAction(_prev: ActionResult | null, formDa
   const failure = await toActionResult(() => updateOrderAccess(prisma, user, { orderId, access }));
   if (failure) return failure;
   redirect(`/orders/${orderId}?saved=access`);
+}
+
+/**
+ * «+ منتج جديد» from a point-of-sale item (§3.7): creates the inventory
+ * product (inventory:manage, same validation and audit as the inventory
+ * screen) and returns it as the order form lists products. No stock is added.
+ */
+export async function quickCreateProductAction(input: { name: unknown; classification: unknown; unit: unknown; availability: unknown; sizes: unknown }): Promise<{ ok: true; product: ProductOption } | ActionResult> {
+  const user = await requireUser();
+  let product: ProductOption | null = null;
+  const failure = await toActionResult(async () => {
+    const { productId } = await createProduct(prisma, user, { name: input.name, classification: input.classification, unit: input.unit, availability: input.availability, sizes: input.sizes });
+    const row = await prisma.productPreset.findUniqueOrThrow({ where: { id: productId }, select: { id: true, name: true, unit: true, sizes: true, availability: true, classification: true, materialKind: true } });
+    product = { ...row, available: {} };
+  });
+  if (failure || !product) return failure ?? { ok: false, message: "مقدرناش نضيف المنتج" };
+  return { ok: true, product };
 }

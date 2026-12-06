@@ -83,8 +83,9 @@ export const SERVICE_CONFIG: Record<ServiceType, ServiceConfig> = {
     label: "تطريز",
     english: "Embroidery",
     fields: [
-      { key: "threadTypes", type: "options", category: "THREAD_TYPE", label: "نوع الخيط", required: true },
+      // §3.3: the first question is the thread colour, then the thread type.
       { key: "threadColors", type: "options", category: "THREAD_COLOR", label: "ألوان الخيط", required: true },
+      { key: "threadTypes", type: "options", category: "THREAD_TYPE", label: "نوع الخيط", required: true },
       { key: "details", type: "text", label: "مواصفات التطريز", required: false, max: 300 },
     ],
     placements: true,
@@ -249,7 +250,7 @@ export const SERVICE_CONFIG: Record<ServiceType, ServiceConfig> = {
     fields: [{ key: "details", type: "text", label: "مواصفات", required: false, max: 300 }],
     placements: false,
     sizes: false,
-    designs: false,
+    designs: true,
     units: ["PIECE", "METER", "LINEAR_METER", "ROLL", "SHEET", "KG", "LITER", "CONE", "BOX"],
     pricing: "MEASURED",
     operation: null,

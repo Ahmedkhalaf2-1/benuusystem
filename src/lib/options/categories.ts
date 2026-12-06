@@ -41,7 +41,7 @@ export const OPTION_CATEGORY_CONFIG: Record<OptionCategory, OptionCategoryConfig
   THREAD_COLOR: { key: "THREAD_COLOR", label: "لون الخيط", english: "Thread color", parentCategory: "THREAD_TYPE", inlineAdd: true },
   VINYL_TYPE: { key: "VINYL_TYPE", label: "نوع الفينيل", english: "Vinyl type", inlineAdd: true },
   VINYL_COLOR: { key: "VINYL_COLOR", label: "لون الفينيل", english: "Vinyl color", parentCategory: "VINYL_TYPE", inlineAdd: true },
-  DTF_PASS: { key: "DTF_PASS", label: "الباس (DTF)", english: "DTF pass", inlineAdd: false },
+  DTF_PASS: { key: "DTF_PASS", label: "الباس (DTF)", english: "DTF pass", inlineAdd: true },
   SILK_INK: { key: "SILK_INK", label: "نوع حبر السلك سكرين", english: "Silkscreen ink", inlineAdd: true },
   SILK_EFFECT: { key: "SILK_EFFECT", label: "تأثير الطباعة", english: "Print effect", inlineAdd: true },
   SUBLIMATION_OPTION: { key: "SUBLIMATION_OPTION", label: "مواصفات السبلميشن", english: "Sublimation option", inlineAdd: true },
@@ -151,4 +151,17 @@ export const SEED_OPTIONS: { category: OptionCategory; code: string; labelAr: st
   { category: "SIZE", code: "L", labelAr: "L", labelEn: "L" },
   { category: "SIZE", code: "XL", labelAr: "XL", labelEn: "XL" },
   { category: "SIZE", code: "XXL", labelAr: "XXL", labelEn: "XXL" },
+];
+
+/**
+ * Choices the requirements document lists that the first seed lacked (Silk
+ * thread, Blue / Green vinyl, Boxy fit). Added by migration
+ * 20261230090000_spec_option_additions, skipped when the owner already added
+ * the same choice (same code or same normalized label).
+ */
+export const SPEC_OPTION_ADDITIONS: { category: OptionCategory; code: string; labelAr: string; labelEn: string }[] = [
+  { category: "THREAD_TYPE", code: "SILK", labelAr: "خيط حرير", labelEn: "Silk" },
+  { category: "VINYL_COLOR", code: "BLUE", labelAr: "أزرق", labelEn: "Blue" },
+  { category: "VINYL_COLOR", code: "GREEN", labelAr: "أخضر", labelEn: "Green" },
+  { category: "FIT", code: "BOXY", labelAr: "بوكسي فيت", labelEn: "Boxy Fit" },
 ];
