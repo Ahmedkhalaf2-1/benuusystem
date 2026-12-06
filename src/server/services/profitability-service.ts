@@ -29,8 +29,8 @@ import { isUniqueViolation } from "@/server/repositories/prisma-errors";
 import type { Actor } from "./actor";
 import { AUDIT_ACTIONS, recordAudit } from "./audit-service";
 import { loadOrderFinances } from "./department-finance";
-import { laborByOrders, laborSharesInRange } from "./labor-service";
-import { getWorkerObligations } from "./reports-service";
+import { laborByOrders, laborCostByOrders, laborSharesInRangeUnchecked } from "./labor-service";
+import { workerObligationsUnchecked } from "./reports-service";
 import { balanceAt, loadAccounts, loadEntries, type LedgerEntry } from "./treasury-service";
 
 /**
@@ -63,8 +63,15 @@ function guardOrder(actor: Actor) {
   assertPermission(actor, "labor:view");
 }
 
-/** Company-wide figures (treasury, expenses, every order): owner only. */
+/**
+ * Company-wide figures (treasury, expenses, every order): the owner, or an
+ * account granted «periods:close» (an accountant). That permission already
+ * depends on department profit (order prices + costs), expenses:view and
+ * treasury:view, so it reads exactly what closing a month needs — without
+ * granting treasury management, wages per worker or user administration.
+ */
 function guardMonthly(actor: Actor) {
+  if (hasPermission(actor, "periods:close")) return;
   guardOrder(actor);
   assertPermission(actor, "treasury:manage");
   assertPermission(actor, "expenses:view");
@@ -379,7 +386,7 @@ export async function getMonthlyClosing(db: DbClient, actor: Actor, opts: { mont
   const ids = await recognizedOrderIds(db, basis, from, to);
   const [orders, labor, expensesRows, cancelledCostRows, deferredRows, laborMonth, completedNoDelivery] = await Promise.all([
     loadOrders(db, ids),
-    laborByOrders(db, actor, ids),
+    laborCostByOrders(db, ids),
     db.generalExpense.findMany({
       where: { voidedAt: null, expenseDate: range },
       orderBy: [{ expenseDate: "asc" }, { createdAt: "asc" }],
@@ -390,7 +397,7 @@ export async function getMonthlyClosing(db: DbClient, actor: Actor, opts: { mont
       select: { amount: true, order: { select: { id: true, number: true, title: true } } },
     }),
     db.orderCost.aggregate({ where: { voidedAt: null, isDraft: false, costDate: range, orderId: { notIn: ids }, order: { status: { not: "CANCELLED" } } }, _sum: { amount: true } }),
-    laborSharesInRange(db, actor, { from, to }),
+    laborSharesInRangeUnchecked(db, { from, to }),
     db.order.findMany({ where: { status: "COMPLETED", archivedAt: null, deliveries: { none: { voidedAt: null } } }, select: { id: true, number: true, title: true } }),
   ]);
 
@@ -675,7 +682,7 @@ async function monthEndBalances(db: DbClient, actor: Actor, to: string) {
     db.$queryRaw<{ total: string | null }[]>`
       SELECT SUM(GREATEST(e.amount - COALESCE((SELECT SUM(p.amount) FROM outgoing_payments p WHERE p.expense_id = e.id AND p.voided_at IS NULL AND p.paid_at <= ${end}), 0), 0))::text AS total
       FROM general_expenses e WHERE e.voided_at IS NULL AND e.expense_date <= ${end}`,
-    getWorkerObligations(db, actor, to),
+    workerObligationsUnchecked(db, to),
   ]);
   const t = (r: { total: string | null }[]) => money(toCents(r[0]?.total ?? "0"));
   return { receivables: t(recv), supplierPayables: t(suppliers), looseCostPayables: t(loose), expensePayables: t(expenses), workersOwed: workers.totals.owedToWorkers };

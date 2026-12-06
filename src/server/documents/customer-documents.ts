@@ -39,6 +39,16 @@ function balanceText(c: Cents): string {
 
 // ───────────────────────────── 1. Order invoice ─────────────────────────────
 
+/**
+ * What a money line is. Negative lines are Phase 3 corrections of an excess
+ * (never payments): money given back to the customer, or moved to the
+ * customer's credit balance. The original payments stay as they were.
+ */
+function paymentKind(isAdvance: boolean, amount: bigint, method: string): string {
+  if (amount < 0n) return method === "CUSTOMER_CREDIT" ? "اتحول لرصيد دائن" : "مرتجع للعميل";
+  return isAdvance ? "مقدم" : "دفعة";
+}
+
 export async function renderOrderInvoice(data: InvoiceData): Promise<Buffer> {
   const { order, customer, balance: b } = data;
   const pdf = new PdfDoc({ title: `فاتورة أوردر ${num(order.number)}`, runningTitle: `فاتورة أوردر ${num(order.number)} — ${customer.name}`, generatedAt: data.generatedAt });
@@ -74,7 +84,7 @@ export async function renderOrderInvoice(data: InvoiceData): Promise<Buffer> {
     pdf.table(
       [
         { header: "التاريخ", width: 26, value: (p) => formatDateAr(p.paidAt) },
-        { header: "النوع", width: 20, value: (p) => (p.isAdvance ? "مقدم" : "دفعة") },
+        { header: "النوع", width: 20, value: (p) => paymentKind(p.isAdvance, p.amount, p.method) },
         { header: "طريقة الدفع", width: 26, value: (p) => method(p.method) },
         { header: "المبلغ (ج.م)", width: 28, align: "left", font: "semibold", value: (p) => amount(p.amount) },
       ],
@@ -120,6 +130,7 @@ function renderItems(pdf: PdfDoc, data: InvoiceData) {
           // Each value keeps its own direction (e.g. «6 Pass 80%» inside an Arabic line).
           ...g.service.specs.map((l) => `${l.label}: ${isolate(l.value)}`),
           g.service.placements.length ? `الأماكن: ${g.service.placements.map(isolate).join("، ")}` : "",
+          g.service.appliedTo ? `على قطع: ${isolate(g.service.appliedTo)}` : "",
         ]
           .filter(Boolean)
           .join("\n")
@@ -306,7 +317,7 @@ export async function renderStatement(data: StatementData): Promise<Buffer> {
       text:
         e.kind === "charge"
           ? `أوردر: ${e.orderTitle}`
-          : `${e.isAdvance ? "مقدم" : "دفعة"} — ${method(e.method ?? "")}${e.onCancelledOrder ? " (على أوردر ملغي)" : ""}`,
+          : `${paymentKind(e.isAdvance ?? false, e.credit, e.method ?? "")}${e.method === "CUSTOMER_CREDIT" ? "" : ` — ${method(e.method ?? "")}`}${e.onCancelledOrder ? " (على أوردر ملغي)" : ""}`,
       order: num(e.orderNumber),
       debit: e.debit ? amount(e.debit) : "",
       credit: e.credit ? amount(e.credit) : "",

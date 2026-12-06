@@ -89,7 +89,7 @@ export type InvoiceData = {
     designs: { label: string; operation: PrintOperation; placements: string; quantity: number }[];
     /** Multi-department items: department, service and its specifications, placements, unit. */
     department: string | null;
-    service: { label: string; specs: { label: string; value: string }[]; placements: string[]; unitLabel: string | null } | null;
+    service: { label: string; specs: { label: string; value: string }[]; placements: string[]; unitLabel: string | null; appliedTo: string | null } | null;
   }[];
   balance: ReturnType<typeof orderBalance>;
   voidedPayments: number;
@@ -135,7 +135,7 @@ export async function getOrderInvoiceData(db: DbClient, actor: Actor, orderId: s
           specs: true,
           department: { select: { name: true } },
           placements: { orderBy: { position: "asc" }, select: { label: true, quantity: true } },
-          dependsOn: { select: { id: true } },
+          dependsOn: { select: { id: true, source: { select: { position: true, name: true } } } },
         },
       },
       code: true,
@@ -199,6 +199,8 @@ export async function getOrderInvoiceData(db: DbClient, actor: Actor, orderId: s
               specs: specLines(g.specs),
               placements: g.placements.map((p) => (p.quantity && p.quantity < g.quantity ? `${p.label} (${p.quantity})` : p.label)),
               unitLabel: g.saleUnit ? (SALE_UNIT_LABELS[g.saleUnit] ?? null) : null,
+              // Decoration on garments this order manufactures: name the garment item (explicit relationship).
+              appliedTo: g.dependsOn ? itemLabel(g.dependsOn.source.position, g.dependsOn.source.name) : null,
             }
           : null,
       };

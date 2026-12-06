@@ -228,9 +228,9 @@ Columns and CSV follow the viewer's permissions.
 All grantable to staff with dependencies; partners get none. CSV exports need
 `finance:export` AND the report's permission (checked by the same service).
 Attachments are served only through the money record they belong to; a record
-can only link an attachment its author uploaded. Note: the final period close
-also uses the monthly-closing service (owner-level treasury permission), so in
-practice it is owner-only.
+can only link an attachment its author uploaded. Phase 4: `periods:close` alone (with its
+dependencies) opens the monthly closing and the final close; it no longer needs
+the owner-only `treasury:manage`, `finance:reports` or `labor:view`.
 
 ## 14. Attachments & audit
 
@@ -269,14 +269,16 @@ NEEDS_REVIEW. Nothing existing is changed or deleted (tested).
 5. Equipment purchases are excluded from operating results; **depreciation
    policy not defined**.
 6. Proposed default allocation method: by department revenue of the month.
-7. Labour of multi-department orders is left unallocated in department
-   results (only single-department orders attribute it).
+7. Labour of multi-department orders: **Phase 4** — labour a worker logged on
+   a specific item goes to that item's department; labour logged on the order
+   without an item stays unallocated (visible). Labour is always included in
+   department / closing figures, whoever views them.
 8. Delivery-based recognition, full delivery only (no partial recognition).
 9. Final close blocks late entries (no automatic "post to next month").
 10. Overdue threshold changed to "more than 10 days".
 11. Negative treasury balances remain allowed (shown, not blocked).
-12. The legacy single-total edit form does not offer the excess resolution:
-    reductions below collected for those orders stay refused there.
+12. ~~The legacy single-total edit form does not offer the excess
+    resolution~~ — **Phase 4**: it does (same service path, `payments:refund`).
 
 ## 18. Remaining limitations
 
@@ -284,5 +286,6 @@ NEEDS_REVIEW. Nothing existing is changed or deleted (tested).
 - No partial-delivery revenue recognition.
 - Department receivables only for single-department orders; customer
   collections are not attributed to departments without an allocation.
-- Final close requires the owner-level monthly-closing permissions.
+- Final close: the owner, or an account granted `periods:close` (Phase 4;
+  previously owner-only through `treasury:manage` / `finance:reports` / `labor:view`).
 - Supplier advances (before any obligation) are not supported.

@@ -10,7 +10,7 @@ import { centsToDecimalString, formatMoney, MAX_CENTS, parseMoney, toCents, type
 import type { Actor } from "./actor";
 import { AUDIT_ACTIONS, recordAudit } from "./audit-service";
 import { loadOrderFinances } from "./department-finance";
-import { laborByOrders } from "./labor-service";
+import { laborCostByOrderItems } from "./labor-service";
 import { assertPeriodOpen } from "./period-lock";
 
 /**
@@ -65,7 +65,11 @@ export type DepartmentProfitability = {
   departments: (Omit<DepartmentLine, Exclude<keyof DepartmentLine, "departmentId" | "name" | "legacy" | "ordersRecognised" | "ordersCostsClosed">> & Record<"invoicedRevenue" | "revenue" | "directCosts" | "grossProfit" | "directExpenses" | "fixedCosts" | "allocatedExpenses" | "netResult" | "receivables" | "payables", string> & { margin: string | null })[];
   /** Amounts that belong to no department (shown, never hidden or spread silently). */
   unallocated: { revenue: string; directCosts: string; labor: string; generalExpenses: string; fixedCosts: string };
-  company: { revenue: string; directCosts: string; grossProfit: string; operatingExpenses: string; fixedCosts: string; netResult: string; capitalPurchases: string };
+  company: {
+    revenue: string; directCosts: string; grossProfit: string; operatingExpenses: string; fixedCosts: string; netResult: string; capitalPurchases: string;
+    /** Orders recognised in the period (delivery-based) and how many of them still have open costs (provisional result). */
+    ordersRecognised: number; ordersProvisional: number;
+  };
   /** Σ departments + unallocated = company, line by line (must all be true). */
   reconciles: { revenue: boolean; directCosts: boolean; expenses: boolean; net: boolean };
 };
@@ -80,7 +84,7 @@ function canSeeDepartments(actor: Actor) {
  * shared-cost allocation; expenses by owner department or explicit allocation
  * snapshot. Anything without a legitimate attribution stays «غير موزع».
  */
-export async function getDepartmentProfitability(db: DbClient, actor: Actor, range: Range): Promise<DepartmentProfitability> {
+export async function getDepartmentProfitability(db: DbClient, actor: Actor, range: Range, opts: { balances?: boolean } = {}): Promise<DepartmentProfitability> {
   canSeeDepartments(actor);
   const from = dateFromString(range.from);
   const to = dateFromString(range.to);
@@ -100,7 +104,8 @@ export async function getDepartmentProfitability(db: DbClient, actor: Actor, ran
       where: { orderId: { in: recognisedIds }, voidedAt: null, isDraft: false },
       select: { amount: true, departmentId: true, orderId: true, orderGroup: { select: { departmentId: true } }, allocations: { where: { voidedAt: null }, select: { departmentId: true, amount: true } } },
     }),
-    hasPermission(actor, "labor:view") ? laborByOrders(db, actor, recognisedIds) : Promise.resolve(new Map<string, Cents>()),
+    // Labour is a direct cost: always included (as order totals only), so the result never depends on who looks.
+    laborCostByOrderItems(db, recognisedIds),
     db.order.findMany({ where: { id: { in: recognisedIds } }, select: { id: true, costStatus: true } }),
   ]);
   const closed = new Set(costStatus.filter((o) => o.costStatus === "CLOSED").map((o) => o.id));
@@ -127,11 +132,21 @@ export async function getDepartmentProfitability(db: DbClient, actor: Actor, ran
     else if (c.allocations.length > 0) for (const a of c.allocations) add(a.departmentId, "directCosts", toCents(a.amount));
     else add(singleDept.get(c.orderId) ?? null, "directCosts", amount); // a one-department order owns its shared costs
   }
+  // Labour: a single-department order owns all of it; otherwise each share goes to the department of the
+  // ITEM the worker logged. Order-level labour of a multi-department order stays «غير موزع» (visible).
+  const itemDept = new Map(
+    (await db.orderGroup.findMany({ where: { orderId: { in: recognisedIds } }, select: { id: true, departmentId: true } })).map((g) => [g.id, g.departmentId]),
+  );
   for (const [orderId, l] of labor) {
-    if (l === 0n) continue;
     const d = singleDept.get(orderId);
-    if (d) lines.get(d)!.directCosts += l;
-    else un.labor += l; // labour of multi-department orders has no legitimate split here
+    for (const [itemId, cents] of l.byItem) {
+      const dep = d ?? itemDept.get(itemId) ?? null;
+      if (dep && lines.has(dep)) lines.get(dep)!.directCosts += cents;
+      else un.labor += cents;
+    }
+    if (l.orderLevel === 0n) continue;
+    if (d) lines.get(d)!.directCosts += l.orderLevel;
+    else un.labor += l.orderLevel;
   }
 
   // Expenses of the period (capital purchases are kept out of operating results).
@@ -154,14 +169,16 @@ export async function getDepartmentProfitability(db: DbClient, actor: Actor, ran
   }
 
   // Attributable balances: single-department orders' receivables; booked supplier costs tagged to a department.
-  const open = await loadOrderFinances(db, { archivedAt: null, status: { not: "CANCELLED" } }, { lean: true });
+  // (Current balances, not period figures: skipped when only the period result is needed, e.g. trends.)
+  const withBalances = opts.balances !== false;
+  const open = withBalances ? await loadOrderFinances(db, { archivedAt: null, status: { not: "CANCELLED" } }, { lean: true }) : [];
   for (const f of open) {
     const depts = [...f.buckets.keys()].filter((k) => k !== UNALLOCATED);
     if (depts.length !== 1 || f.buckets.has(UNALLOCATED)) continue;
     const owed = f.total - f.paid;
     if (owed > 0n) lines.get(depts[0]!)!.receivables += owed;
   }
-  const unpaid = await db.$queryRaw<{ dept: string; owed: string }[]>`
+  const unpaid = !withBalances ? [] : await db.$queryRaw<{ dept: string; owed: string }[]>`
     SELECT COALESCE(g.department_id, c.department_id) AS dept,
            SUM(c.amount - COALESCE((SELECT SUM(p.amount) FROM outgoing_payments p WHERE p.order_cost_id = c.id AND p.voided_at IS NULL), 0))::text AS owed
     FROM order_costs c LEFT JOIN order_groups g ON g.id = c.order_group_id
@@ -178,7 +195,7 @@ export async function getDepartmentProfitability(db: DbClient, actor: Actor, ran
 
   // Company totals computed independently from the records (not from the lines).
   const companyRevenue = finances.reduce((s, f) => s + [...f.buckets.values()].reduce((x, b) => x + b.value, 0n), 0n);
-  const companyCosts = costs.reduce((s, c) => s + toCents(c.amount), 0n) + [...labor.values()].reduce((s, l) => s + l, 0n);
+  const companyCosts = costs.reduce((s, c) => s + toCents(c.amount), 0n) + [...labor.values()].reduce((s, l) => s + l.orderLevel + [...l.byItem.values()].reduce((a, b) => a + b, 0n), 0n);
   const companyNet = companyRevenue - companyCosts - operating - fixed;
   const deptNet = sum((l) => l.netResult) + un.revenue - un.directCosts - un.labor - un.generalExpenses - un.fixedCosts;
   return {
@@ -193,7 +210,10 @@ export async function getDepartmentProfitability(db: DbClient, actor: Actor, ran
         margin: percent2(l.grossProfit, l.revenue),
       })),
     unallocated: { revenue: money(un.revenue), directCosts: money(un.directCosts), labor: money(un.labor), generalExpenses: money(un.generalExpenses), fixedCosts: money(un.fixedCosts) },
-    company: { revenue: money(companyRevenue), directCosts: money(companyCosts), grossProfit: money(companyRevenue - companyCosts), operatingExpenses: money(operating), fixedCosts: money(fixed), netResult: money(companyNet), capitalPurchases: money(capital) },
+    company: {
+      revenue: money(companyRevenue), directCosts: money(companyCosts), grossProfit: money(companyRevenue - companyCosts), operatingExpenses: money(operating), fixedCosts: money(fixed), netResult: money(companyNet), capitalPurchases: money(capital),
+      ordersRecognised: recognisedIds.length, ordersProvisional: recognisedIds.filter((id) => !closed.has(id)).length,
+    },
     reconciles: {
       revenue: sum((l) => l.revenue) + un.revenue === companyRevenue,
       directCosts: sum((l) => l.directCosts) + un.directCosts + un.labor === companyCosts,

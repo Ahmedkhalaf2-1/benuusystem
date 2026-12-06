@@ -567,6 +567,41 @@ export type TreasuryOverview = {
   unattributed: Awaited<ReturnType<typeof unattributedSince>>;
 };
 
+/**
+ * Cash that actually moved in a period (attributed to an account or not):
+ * customer payments + advances in; supplier / expense / wage payments out;
+ * refunds both ways; owner capital and drawings. Settlements from credit
+ * never move cash. This is NOT a balance and never includes receivables,
+ * payables or profit. Used by the treasury page and the dashboards.
+ */
+export async function treasuryPeriodFlows(db: DbClient, range: { from: string; to: string }): Promise<TreasuryOverview["period"]> {
+  const between = { gte: dateFromString(range.from), lte: dateFromString(range.to) };
+  const [rin, rout, caps, ccIn, ccOut, scIn] = await Promise.all([
+    db.orderPayment.aggregate({ where: { voidedAt: null, paidAt: between, method: { notIn: [...NON_CASH_METHODS] } }, _sum: { amount: true } }),
+    db.outgoingPayment.aggregate({ where: { voidedAt: null, paidAt: between, method: { notIn: [...NON_CASH_METHODS] } }, _sum: { amount: true } }),
+    db.treasuryMovement.groupBy({ by: ["kind"], where: { voidedAt: null, movementDate: between, kind: { in: ["CAPITAL_IN", "DRAWING"] } }, _sum: { amount: true } }),
+    db.customerCreditEntry.aggregate({ where: { voidedAt: null, entryDate: between, kind: "ADVANCE" }, _sum: { amount: true } }),
+    db.customerCreditEntry.aggregate({ where: { voidedAt: null, entryDate: between, kind: "REFUND" }, _sum: { amount: true } }),
+    db.supplierCreditEntry.aggregate({ where: { voidedAt: null, entryDate: between, kind: "REFUND" }, _sum: { amount: true } }),
+  ]);
+  // Cash only: customer payments + advances in; supplier/expense/wage payments + customer refunds out.
+  const customerRefunds = toCents(ccOut._sum.amount);
+  const supplierRefunds = toCents(scIn._sum.amount);
+  const receipts = toCents(rin._sum.amount) + toCents(ccIn._sum.amount);
+  const payments = toCents(rout._sum.amount);
+  const capSum = (k: TreasuryMovementKind) => toCents(caps.find((c) => c.kind === k)?._sum.amount);
+  return {
+    ...range,
+    receipts: centsToDecimalString(receipts),
+    payments: centsToDecimalString(payments),
+    net: centsToDecimalString(receipts + supplierRefunds - payments - customerRefunds),
+    customerRefunds: centsToDecimalString(customerRefunds),
+    supplierRefunds: centsToDecimalString(supplierRefunds),
+    capitalIn: centsToDecimalString(capSum("CAPITAL_IN")),
+    drawings: centsToDecimalString(capSum("DRAWING")),
+  };
+}
+
 export async function getTreasuryOverview(db: DbClient, actor: Actor, range: { from: string; to: string }): Promise<TreasuryOverview> {
   guardRead(actor);
   const today = todayDateString();
@@ -585,24 +620,12 @@ export async function getTreasuryOverview(db: DbClient, actor: Actor, range: { f
   const byType: Partial<Record<FinancialAccountType, Cents>> = {};
   for (const { a, b } of balances) byType[a.type] = (byType[a.type] ?? 0n) + b;
 
-  const between = { gte: dateFromString(range.from), lte: dateFromString(range.to) };
-  const [rin, rout, caps, receivable, ccIn, ccOut, scIn] = await Promise.all([
-    db.orderPayment.aggregate({ where: { voidedAt: null, paidAt: between, method: { notIn: [...NON_CASH_METHODS] } }, _sum: { amount: true } }),
-    db.outgoingPayment.aggregate({ where: { voidedAt: null, paidAt: between, method: { notIn: [...NON_CASH_METHODS] } }, _sum: { amount: true } }),
-    db.treasuryMovement.groupBy({ by: ["kind"], where: { voidedAt: null, movementDate: between, kind: { in: ["CAPITAL_IN", "DRAWING"] } }, _sum: { amount: true } }),
+  const [period, receivable] = await Promise.all([
+    treasuryPeriodFlows(db, range),
     db.$queryRaw<{ total: string | null }[]>`
       SELECT SUM(GREATEST(o.total_price - COALESCE((SELECT SUM(p.amount) FROM order_payments p WHERE p.order_id = o.id AND p.voided_at IS NULL), 0), 0))::text AS total
       FROM orders o WHERE o.archived_at IS NULL AND o.status <> 'CANCELLED'`,
-    db.customerCreditEntry.aggregate({ where: { voidedAt: null, entryDate: between, kind: "ADVANCE" }, _sum: { amount: true } }),
-    db.customerCreditEntry.aggregate({ where: { voidedAt: null, entryDate: between, kind: "REFUND" }, _sum: { amount: true } }),
-    db.supplierCreditEntry.aggregate({ where: { voidedAt: null, entryDate: between, kind: "REFUND" }, _sum: { amount: true } }),
   ]);
-  // Cash only: customer payments + advances in; supplier/expense/wage payments + customer refunds out.
-  const customerRefunds = toCents(ccOut._sum.amount);
-  const supplierRefunds = toCents(scIn._sum.amount);
-  const receipts = toCents(rin._sum.amount) + toCents(ccIn._sum.amount);
-  const payments = toCents(rout._sum.amount);
-  const capSum = (k: TreasuryMovementKind) => toCents(caps.find((c) => c.kind === k)?._sum.amount);
 
   return {
     accounts: balances.map(({ a, b }) => ({ id: a.id, name: a.name, type: a.type, isActive: a.isActive, openingBalance: centsToDecimalString(a.openingBalance), openingDate: a.openingDate, countDate: a.countDate, basis: a.basis, balance: centsToDecimalString(b) })),
@@ -611,16 +634,7 @@ export async function getTreasuryOverview(db: DbClient, actor: Actor, range: { f
     complete,
     issues,
     cutover,
-    period: {
-      ...range,
-      receipts: centsToDecimalString(receipts),
-      payments: centsToDecimalString(payments),
-      net: centsToDecimalString(receipts + supplierRefunds - payments - customerRefunds),
-      customerRefunds: centsToDecimalString(customerRefunds),
-      supplierRefunds: centsToDecimalString(supplierRefunds),
-      capitalIn: centsToDecimalString(capSum("CAPITAL_IN")),
-      drawings: centsToDecimalString(capSum("DRAWING")),
-    },
+    period,
     receivables: centsToDecimalString(toCents(receivable[0]?.total ?? "0")),
     unattributed,
   };

@@ -382,6 +382,15 @@ export async function getPayables(db: DbClient, actor: Actor, opts: { q?: string
 export async function getWorkerObligations(db: DbClient, actor: Actor, asOf = todayDateString()) {
   guard(actor);
   assertPermission(actor, "workers:view-pay");
+  return workerObligationsUnchecked(db, asOf);
+}
+
+/**
+ * getWorkerObligations without the permission check — for the monthly closing,
+ * which only uses the TOTAL owed to workers (its caller is authorised for
+ * company-wide closing figures; per-worker rows never leave that service).
+ */
+export async function workerObligationsUnchecked(db: DbClient, asOf = todayDateString()) {
   const workers = await db.worker.findMany({ select: { id: true, name: true, isActive: true, dailyWage: true }, orderBy: [{ isActive: "desc" }, { name: "asc" }] });
   const ids = workers.map((w) => w.id);
   const [balances, byType] = await Promise.all([

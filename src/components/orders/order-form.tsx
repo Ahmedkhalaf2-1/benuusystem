@@ -57,6 +57,9 @@ type Props =
       originalTotal: string;
       canEditPrice: boolean;
       canCancel: boolean;
+      /** Phase 4: refunds / customer credit («payments:refund») — the authorized correction of a legacy invoice below what was collected. */
+      canRefund?: boolean;
+      refundAccounts?: AccountOption[];
       orderLabel?: string;
       departments?: DepartmentOption[];
       /** «منتج جاهز» shortcuts (owner-managed). */
@@ -222,6 +225,13 @@ export function OrderForm(props: Props) {
     return { total, paidNow, remaining: total !== null && paidNow !== null ? total - paidNow : null };
   }, [draft.groups, draft.totalPrice, draft.advance, priced, mode, props]);
 
+  // A legacy invoice reduced (or cancelled) below what was collected needs an explicit decision for the
+  // difference — the same service path as the multi-department form (refund or customer credit, audited).
+  const [excess, setExcess] = useState<{ kind: "REFUND" | "CREDIT" | ""; accountId: string; reason: string }>({ kind: "", accountId: "", reason: "" });
+  const collectedBefore = props.mode === "edit" ? toCents(props.paid) : 0n;
+  const dueAfter = draft.status === "CANCELLED" ? 0n : (money.total ?? collectedBefore);
+  const excessAmount = props.mode === "edit" && collectedBefore > dueAfter ? collectedBefore - dueAfter : 0n;
+
   // Converting an order-total order to item pricing with a different sum: an explicit price correction.
   const converting = props.mode === "edit" && props.initial.pricing === "order" && priced;
   const conversionChangesPrice = converting && money.total !== null && legacyTotal !== null && money.total !== legacyTotal;
@@ -333,7 +343,8 @@ export function OrderForm(props: Props) {
   function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
     if (pending) return;
-    const payload = buildPayload();
+    const built = buildPayload();
+    const payload = excessAmount > 0n && excess.kind ? { ...built, excessResolution: { kind: excess.kind, accountId: excess.accountId, reason: excess.reason } } : built;
 
     // Same rules as the server, for instant feedback.
     const schema = props.mode === "create" ? createOrderSchema : updateOrderSchema;
@@ -764,6 +775,40 @@ export function OrderForm(props: Props) {
             </dd>
           </div>
         </dl>
+        {props.mode === "edit" && excessAmount > 0n && (
+          <div className="mt-3 space-y-3 rounded-xl border border-warning bg-warning-soft p-3" data-testid="excess-resolution" data-error={Object.keys(errors).some((k) => k.startsWith("excessResolution")) ? "true" : undefined}>
+            <p className="text-sm font-semibold">العميل دفع {formatMoney(excessAmount)} زيادة عن الفاتورة الجديدة. القرار ده بيتسجل كحركة منفصلة (الدفعات الأصلية مبتتلمسش):</p>
+            {props.canRefund ? (
+              <>
+                <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="قرار الفرق">
+                  {([["REFUND", "يرجع للعميل (فلوس خارجة)"], ["CREDIT", "يتسجل رصيد دائن للعميل"]] as const).map(([k, label]) => (
+                    <button key={k} type="button" role="radio" aria-checked={excess.kind === k} onClick={() => setExcess((e) => ({ ...e, kind: k }))} className={cn(chip(excess.kind === k), "min-h-11 px-3 text-sm")}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {excess.kind === "REFUND" && (props.refundAccounts?.length ?? 0) > 0 && (
+                  <Field label="من حساب" htmlFor="excessAccount">
+                    <select id="excessAccount" className="h-11 w-full rounded-xl border border-line bg-surface px-3" value={excess.accountId} onChange={(e) => setExcess((x) => ({ ...x, accountId: e.target.value }))}>
+                      <option value="">اختار الحساب</option>
+                      {props.refundAccounts!.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                )}
+                <Field label="سبب تخفيض الفاتورة" htmlFor="excessReason">
+                  <Input id="excessReason" value={excess.reason} maxLength={500} onChange={(e) => setExcess((x) => ({ ...x, reason: e.target.value }))} />
+                </Field>
+                {(errors["excessResolution.reason"] || errors["excessResolution.kind"] || errors.accountId) && <p className="text-sm text-destructive">{errors["excessResolution.reason"] ?? errors["excessResolution.kind"] ?? errors.accountId}</p>}
+              </>
+            ) : (
+              <p className="text-sm text-destructive">ده محتاج صلاحية «يرجّع فلوس لعميل / يعمل رصيد دائن» — كلّم المدير.</p>
+            )}
+          </div>
+        )}
       </Question>
 
       <Question title="التواريخ" id="q-date" icon={CalendarDays} hue="bg-brand-soft text-brand-ink">

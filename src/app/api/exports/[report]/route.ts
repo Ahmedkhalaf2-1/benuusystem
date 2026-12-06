@@ -1,5 +1,6 @@
 import { withApiHandler } from "@/lib/api/handler";
 import { requireApiUser } from "@/lib/auth/current-user";
+import { csvResponse } from "@/lib/csv";
 import { prisma } from "@/lib/db/prisma";
 import { buildFinancialCsv } from "@/server/services/financial-export-service";
 
@@ -12,11 +13,5 @@ export const GET = withApiHandler(async (request: Request, context: { params: Pr
   const { report } = await context.params;
   const p = Object.fromEntries(new URL(request.url).searchParams) as Record<string, string | undefined>;
   const { name, body } = await buildFinancialCsv(prisma, user, report, p);
-  return new Response(body, {
-    headers: {
-      "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="benuuprint-${name}.csv"`,
-      "Cache-Control": "private, no-store",
-    },
-  });
+  return csvResponse(name, body);
 });

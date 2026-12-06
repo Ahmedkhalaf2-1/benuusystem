@@ -424,6 +424,17 @@ export async function getTodayAttendance(db: DbClient, actor: Actor) {
  */
 export async function laborByOrders(db: DbClient, actor: Actor, orderIds: string[]): Promise<Map<string, Cents>> {
   assertPermission(actor, "labor:view");
+  return laborCostByOrders(db, orderIds);
+}
+
+/**
+ * Labour cost per order with NO permission check — for callers that already
+ * authorised an aggregate financial view (department profitability, monthly
+ * closing). Only totals per order leave this function: never wages, workers
+ * or days. Profit figures must not change with the viewer, so a report that
+ * shows direct costs always includes labour.
+ */
+export async function laborCostByOrders(db: DbClient, orderIds: string[]): Promise<Map<string, Cents>> {
   const result = new Map<string, Cents>(orderIds.map((id) => [id, 0n]));
   if (orderIds.length === 0) return result;
   const dayIds = await db.workerWorkLog.findMany({
@@ -445,12 +456,43 @@ export async function laborByOrders(db: DbClient, actor: Actor, orderIds: string
 }
 
 /**
+ * Labour cost per order, split by the ITEM each work log was recorded on
+ * (`worker_work_logs.order_group_id`) — the only legitimate department
+ * attribution of labour: the worker said which item they worked. Shares of
+ * logs recorded on the order without an item stay in `orderLevel` (never
+ * spread by a guessed rule). Σ byItem + orderLevel = laborCostByOrders.
+ */
+export async function laborCostByOrderItems(db: DbClient, orderIds: string[]): Promise<Map<string, { byItem: Map<string, Cents>; orderLevel: Cents }>> {
+  const result = new Map(orderIds.map((id) => [id, { byItem: new Map<string, Cents>(), orderLevel: 0n as Cents }]));
+  if (orderIds.length === 0) return result;
+  const dayIds = await db.workerWorkLog.findMany({ where: { orderId: { in: orderIds }, voidedAt: null }, select: { workdayId: true }, distinct: ["workdayId"] });
+  if (dayIds.length === 0) return result;
+  const days = await db.workerWorkday.findMany({ where: { id: { in: dayIds.map((d) => d.workdayId) }, voidedAt: null, worked: true }, select: DAY_WITH_LOGS });
+  for (const day of days) {
+    const itemOf = new Map(day.workLogs.map((l) => [l.id, l.orderGroupId]));
+    for (const share of allocate(day).shares) {
+      const r = share.orderId ? result.get(share.orderId) : undefined;
+      if (!r) continue;
+      const item = itemOf.get(share.logId) ?? null;
+      if (item) r.byItem.set(item, (r.byItem.get(item) ?? 0n) + share.cents);
+      else r.orderLevel += share.cents;
+    }
+  }
+  return result;
+}
+
+/**
  * Wages earned in a period (by work date), split exactly: the share allocated
  * to each order (existing rule) and the part not attributable to any order.
  * earned = Σ byOrder + unallocated, always.
  */
 export async function laborSharesInRange(db: DbClient, actor: Actor, range: { from: string; to: string }) {
   assertPermission(actor, "labor:view");
+  return laborSharesInRangeUnchecked(db, range);
+}
+
+/** laborSharesInRange without the permission check (aggregate closing figures; see laborCostByOrders). */
+export async function laborSharesInRangeUnchecked(db: DbClient, range: { from: string; to: string }) {
   const days = await db.workerWorkday.findMany({
     where: { voidedAt: null, worked: true, workDate: { gte: dateFromString(range.from), lte: dateFromString(range.to) } },
     select: DAY_WITH_LOGS,

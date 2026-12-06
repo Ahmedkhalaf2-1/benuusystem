@@ -6,6 +6,7 @@ import { Caveat, egp, PeriodPicker } from "@/components/reports/report-ui";
 import { AccountActiveForm, AccountSetupForm, AttributeForm, MovementForm, ReconcileForm } from "@/components/treasury/treasury-forms";
 import type { FinancialAccountType } from "@/generated/prisma/enums";
 import { requirePermission } from "@/lib/auth/current-user";
+import { hasPermission } from "@/lib/auth/permissions";
 import { formatDateAr, todayDateString } from "@/lib/dates";
 import { prisma } from "@/lib/db/prisma";
 import { PAYMENT_METHOD_LABELS } from "@/lib/orders/labels";
@@ -63,13 +64,17 @@ function ToolPanel({ id, icon: Icon, title, hint, open, children }: { id?: strin
   );
 }
 
-/** Owner-only. Balances are computed from recorded money that actually moved; nothing here is stored or guessed. */
+/**
+ * Balances are computed from recorded money that actually moved; nothing here is stored or guessed.
+ * «treasury:view» reads (accountant); the tools need «treasury:manage» (owner) — checked again in every service.
+ */
 export default async function TreasuryPage(props: PageProps<"/treasury">) {
-  const user = await requirePermission("treasury:manage");
+  const user = await requirePermission("treasury:view");
+  const canManage = hasPermission(user, "treasury:manage");
   const sp = await props.searchParams;
   const period = parsePeriod(sp);
   const today = todayDateString();
-  const [o, recs] = await Promise.all([getTreasuryOverview(prisma, user, { from: period.from, to: period.to }), listReconciliations(prisma, user, 10)]);
+  const [o, recs] = await Promise.all([getTreasuryOverview(prisma, user, { from: period.from, to: period.to }), canManage ? listReconciliations(prisma, user, 10) : Promise.resolve([])]);
   const active = o.accounts.filter((a) => a.isActive).map((a) => ({ id: a.id, name: a.name, type: a.type }));
   const saved = typeof sp.saved === "string" ? sp.saved : undefined;
   const diff = typeof sp.diff === "string" ? sp.diff : null;
@@ -203,9 +208,11 @@ export default async function TreasuryPage(props: PageProps<"/treasury">) {
                       </dd>
                     </div>
                   </dl>
-                  <div className="mt-1 flex justify-end">
-                    <AccountActiveForm accountId={a.id} active={a.isActive} />
-                  </div>
+                  {canManage && (
+                    <div className="mt-1 flex justify-end">
+                      <AccountActiveForm accountId={a.id} active={a.isActive} />
+                    </div>
+                  )}
                 </li>
               );
             })}
@@ -273,14 +280,15 @@ export default async function TreasuryPage(props: PageProps<"/treasury">) {
                   </p>
                   <span className="tabular shrink-0 font-display font-semibold">{egp(p.amount)}</span>
                 </div>
-                <AttributeForm side={p.side} paymentId={p.id} accounts={active} />
+                {canManage && <AttributeForm side={p.side} paymentId={p.id} accounts={active} />}
               </li>
             ))}
           </ul>
         </Section>
       )}
 
-      {/* Tools: closed by default so the numbers above stay the page. */}
+      {/* Tools: closed by default so the numbers above stay the page. Owner (treasury:manage) only. */}
+      {canManage && (
       <section aria-labelledby="tools-h" className="space-y-2.5">
         <h2 id="tools-h" className="font-display text-[1.1rem] font-semibold">
           {o.accounts.length === 0 ? "ابدأ الخزنة" : "أدوات الخزنة"}
@@ -332,10 +340,11 @@ export default async function TreasuryPage(props: PageProps<"/treasury">) {
           <AccountSetupForm today={today} />
         </ToolPanel>
       </section>
+      )}
 
       <p className="flex items-center justify-center gap-1 text-xs text-graphite">
         <Wallet className="size-3.5" aria-hidden="true" />
-        للمدير بس. التقارير القديمة زي ما هي.{" "}
+        {canManage ? "للمدير." : "عرض بس — التعديل للمدير."}{" "}
         <Link href={`/accounts?${new URLSearchParams(periodParams(period))}`} className="inline-flex items-center underline">
           الحسابات
           <ChevronLeft className="size-3" aria-hidden="true" />

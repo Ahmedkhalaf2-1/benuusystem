@@ -11,6 +11,9 @@ import { prisma } from "@/lib/db/prisma";
 import { formatNumber } from "@/lib/numbers";
 import { cn } from "@/lib/utils";
 import { listDepartmentOrders, type DepartmentOrderFilter } from "@/server/services/department-service";
+import { ORDER_FILTER_LABELS } from "@/server/services/order-filters";
+import { isValidDateString } from "@/lib/dates";
+import { isServiceType, SERVICE_CONFIG } from "@/lib/orders/services";
 import { orNotFound } from "../../load";
 
 export const metadata: Metadata = { title: "أوردرات القسم" };
@@ -21,15 +24,23 @@ const FILTERS: { value: DepartmentOrderFilter; label: string }[] = [
   { value: "all", label: "الكل" },
 ];
 
+/** States reached from the dashboard (same definitions as the KPI that links here). */
+const EXTRA = ["NEW", "IN_PROGRESS", "overdue", "materials", "ready", "produced", "partial", "costs", "cost-review", "received", "delivered", "CANCELLED"] as const;
+
 export default async function DepartmentOrdersPage(props: PageProps<"/departments/[id]/orders">) {
   const user = await requireUser();
   const { id } = await props.params;
   const sp = await props.searchParams;
-  const filter = FILTERS.find((f) => f.value === sp.filter)?.value ?? "open";
+  const from = typeof sp.from === "string" && isValidDateString(sp.from) ? sp.from : undefined;
+  const to = typeof sp.to === "string" && isValidDateString(sp.to) ? sp.to : undefined;
+  const raw = typeof sp.filter === "string" ? sp.filter : "";
+  const filter: DepartmentOrderFilter = FILTERS.find((f) => f.value === raw)?.value ?? ((EXTRA as readonly string[]).includes(raw) && ((raw !== "received" && raw !== "delivered") || (from && to)) ? (raw as DepartmentOrderFilter) : "open");
+  const work = typeof sp.work === "string" && isServiceType(sp.work) ? sp.work : undefined;
   const q = typeof sp.q === "string" ? sp.q.slice(0, 100) : "";
   const page = Math.max(1, Number.parseInt(typeof sp.page === "string" ? sp.page : "1", 10) || 1);
-  const result = await orNotFound(() => listDepartmentOrders(prisma, user, id, { filter, page, query: q }));
+  const result = await orNotFound(() => listDepartmentOrders(prisma, user, id, { filter, page, query: q, from, to, work }));
   const base = `/departments/${result.department.departmentId}`;
+  const extraLabel = FILTERS.some((f) => f.value === filter) ? null : ORDER_FILTER_LABELS[filter as keyof typeof ORDER_FILTER_LABELS];
   const link = (f: DepartmentOrderFilter) => {
     const params = new URLSearchParams({ ...(f !== "open" ? { filter: f } : {}), ...(q ? { q } : {}) });
     const qs = params.toString();
@@ -41,6 +52,13 @@ export default async function DepartmentOrdersPage(props: PageProps<"/department
       <PageHeader title={`أوردرات ${result.department.name}`} subtitle={`${formatNumber(result.total)} أوردر — بنود القسم بس`} backHref={base} backLabel={result.department.name} />
       <div className="space-y-3">
         <SearchBox action={`${base}/orders`} defaultValue={q} placeholder="دوّر برقم الأوردر أو اسمه أو اسم العميل" hidden={{ filter: filter === "open" ? undefined : filter }} />
+        {(extraLabel || work) && (
+          <p className="flex flex-wrap gap-2 rounded-2xl bg-brand-soft px-3 py-2 text-sm text-brand-ink" data-testid="active-drilldown">
+            {extraLabel && <span>{extraLabel}{from && to && (filter === "received" || filter === "delivered") ? ` (${from} — ${to})` : ""}</span>}
+            {work && <span>نوع الشغل: {SERVICE_CONFIG[work].label}</span>}
+            <Link href={link("open")} className="font-semibold underline">شيل الفلتر</Link>
+          </p>
+        )}
         <div className="flex gap-2" aria-label="فلترة">
           {FILTERS.map((f) => (
             <Link

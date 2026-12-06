@@ -73,6 +73,8 @@ export default async function EditOrderPage(props: PageProps<"/orders/[id]/edit"
           originalTotal={order.money.totalPrice}
           canEditPrice={canEditPrice}
           canCancel={hasPermission(user, "orders:cancel")}
+          canRefund={hasPermission(user, "payments:refund")}
+          refundAccounts={hasPermission(user, "payments:refund") ? await listAccountOptions(prisma, user) : []}
           materialSuggestions={await recentMaterials(prisma, user)}
           departments={departments}
           presets={await listActivePresetNames(prisma, user)}

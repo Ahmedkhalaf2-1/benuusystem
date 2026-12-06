@@ -7,7 +7,7 @@ import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import type { OrderPricing, OrderStatus, PaymentMethod, PrintOperation, QuantityUnit, WorkUnit } from "@/generated/prisma/enums";
 import { assertPermission, hasPermission, isOwner } from "@/lib/auth/permissions";
 import type { DbClient, DbTransaction } from "@/lib/db/prisma";
-import { dateFromString, dateToString, daysBetween, todayDateString } from "@/lib/dates";
+import { dateFromString, dateToString, daysBetween, isValidDateString, todayDateString } from "@/lib/dates";
 import { AppError } from "@/lib/errors";
 import { centsToDecimalString, formatMoney, toCents, type Cents } from "@/lib/money";
 import { normalizeDigits } from "@/lib/numbers";
@@ -36,11 +36,12 @@ import { insertCustomer } from "./customer-service";
 import { loadGroupProgress, productionTotalsByOrder, refreshOrderStatus } from "./production-service";
 import { ORDER_SUMMARY_SELECT, isOverdue, toOrderSummary, type OrderSummary } from "./order-dto";
 import { canSeeOrderPrices, orderScope, orderScopeSql, requireOrderAccess } from "./order-access";
+import { itemFilter, orderStateWhere, type OrderFilter } from "./order-filters";
 import { applyOrderAccess, parseOrderAccess } from "./order-visibility-service";
 import { suggestDepartmentId } from "@/lib/departments/suggest";
 import { isLegacyLinear, itemLineCents, linearLineCents } from "@/lib/orders/work-kinds";
 import { formatQuantity, parseQuantity } from "@/lib/finance/usage";
-import { isDepartmentKind, isItemSpecs, SERVICE_CONFIG, specLines, type ItemSpecs } from "@/lib/orders/services";
+import { isItemSpecs, SERVICE_CONFIG, specLines, type ItemSpecs } from "@/lib/orders/services";
 import { designFileUrl } from "./design-service";
 import { allocationSnapshot } from "./department-finance";
 import { applyDependencies, applyOrderInventory } from "./order-inventory-service";
@@ -1138,7 +1139,7 @@ function parseExcessResolution(raw: unknown) {
  * "overdue" is the operational delay (delivery date passed, still open) —
  * never customer payments (those are /orders/overdue-payments).
  */
-export type OrderStatusFilter = "all" | "open" | "overdue" | "archived" | "ready" | "produced" | "costs" | OrderStatus;
+export type OrderStatusFilter = OrderFilter | "archived";
 /**
  * newest/oldest: by the business receipt date (backdated orders land where
  * they belong). recorded: by the real entry time. Ties are broken by entry
@@ -1147,35 +1148,26 @@ export type OrderStatusFilter = "all" | "open" | "overdue" | "archived" | "ready
 export type OrderSort = "newest" | "oldest" | "delivery" | "recorded";
 export const ORDERS_PAGE_SIZE = 20;
 
-/** `searchPhones`: only viewers allowed to see customer phones may match on them. */
-function orderListWhere(query: string, status: OrderStatusFilter, searchPhones = false): Prisma.OrderWhereInput {
-  const and: Prisma.OrderWhereInput[] = [];
-  const today = dateFromString(todayDateString());
-
-  and.push(status === "archived" ? { archivedAt: { not: null } } : { archivedAt: null });
-  if (status === "archived" || status === "all") {
-    // no status condition
-  } else if (status === "open") and.push({ status: { in: [...OPEN_ORDER_STATUSES] } });
-  else if (status === "overdue") and.push({ status: { in: [...OPEN_ORDER_STATUSES] }, deliveryDate: { lt: today } });
-  else if (status === "ready" || status === "produced") and.push({ status: { in: [...OPEN_ORDER_STATUSES] } });
-  else if (status === "costs") and.push({ status: { not: "CANCELLED" }, costStatus: { in: ["PENDING", "IN_PROGRESS", "NEEDS_REVIEW"] } });
-  else and.push({ status });
-
+/** Free-text search. `searchPhones`: only viewers allowed to see customer phones may match on them. */
+function orderSearchWhere(query: string, searchPhones = false): Prisma.OrderWhereInput {
   const q = normalizeDigits(query).trim();
-  if (q) {
-    const numberMatch = /^#?0*(\d{1,9})$/.exec(q);
-    const digits = q.replace(/\D/g, "");
-    and.push({
-      OR: [
-        ...(numberMatch ? [{ number: Number(numberMatch[1]) }] : []),
-        { title: { contains: q, mode: "insensitive" } },
-        { productType: { contains: q, mode: "insensitive" } },
-        { customer: { name: { contains: q, mode: "insensitive" } } },
-        ...(searchPhones && digits.length >= 3 ? [{ customer: { phone: { contains: digits } } }] : []),
-      ],
-    });
-  }
-  return and.length > 0 ? { AND: and } : {};
+  if (!q) return {};
+  const numberMatch = /^#?0*(\d{1,9})$/.exec(q);
+  const digits = q.replace(/\D/g, "");
+  return {
+    OR: [
+      ...(numberMatch ? [{ number: Number(numberMatch[1]) }] : []),
+      { title: { contains: q, mode: "insensitive" } },
+      { productType: { contains: q, mode: "insensitive" } },
+      { customer: { name: { contains: q, mode: "insensitive" } } },
+      ...(searchPhones && digits.length >= 3 ? [{ customer: { phone: { contains: digits } } }] : []),
+    ],
+  };
+}
+
+/** Quick-action pickers: non-archived orders matching the text search. */
+function orderListWhere(query: string, searchPhones = false): Prisma.OrderWhereInput {
+  return { AND: [{ archivedAt: null }, orderSearchWhere(query, searchPhones)] };
 }
 
 const SORTS: Record<OrderSort, Prisma.OrderOrderByWithRelationInput[]> = {
@@ -1185,56 +1177,39 @@ const SORTS: Record<OrderSort, Prisma.OrderOrderByWithRelationInput[]> = {
   recorded: [{ createdAt: "desc" }, { number: "desc" }],
 };
 
-/** Open orders (visible to the actor) by production state — computed from valid records only. */
-async function productionViewIds(db: DbClient, actor: Actor, view: "ready" | "produced"): Promise<string[]> {
-  const scope = orderScopeSql(actor, "o");
-  const rows =
-    view === "ready"
-      ? await db.$queryRaw<{ id: string }[]>`
-          SELECT o.id FROM orders o
-          WHERE o.status IN ('NEW', 'IN_PROGRESS') AND o.archived_at IS NULL AND ${scope}
-            AND COALESCE((SELECT SUM(quantity) FROM production_ready r WHERE r.order_id = o.id AND r.voided_at IS NULL), 0)
-              > COALESCE((SELECT SUM(quantity) FROM deliveries d WHERE d.order_id = o.id AND d.voided_at IS NULL), 0)`
-      : await db.$queryRaw<{ id: string }[]>`
-          SELECT o.id FROM orders o
-          WHERE o.status IN ('NEW', 'IN_PROGRESS') AND o.archived_at IS NULL AND ${scope}
-            AND EXISTS (SELECT 1 FROM order_groups g WHERE g.order_id = o.id)
-            AND NOT EXISTS (
-              SELECT 1 FROM order_groups g
-              WHERE g.order_id = o.id
-                AND COALESCE((SELECT SUM(quantity) FROM production_ready r WHERE r.order_group_id = g.id AND r.voided_at IS NULL), 0) < g.quantity)`;
-  return rows.map((r) => r.id);
-}
-
 /**
- * Department filter: orders with at least one item of the department — the
- * SAME order once (never one row per department), with its consolidated
- * invoice. A department kind (EMBROIDERY…) or a department id.
+ * The full filter of an order list (and of the dashboard KPI that links to
+ * it): visibility scope + state (src/server/services/order-filters.ts) +
+ * department / work type + search. Exported so a dashboard count and its
+ * drill-down list are the same query.
  */
-function departmentFilter(department: string | undefined): Prisma.OrderWhereInput {
-  if (!department) return {};
-  if (isDepartmentKind(department)) return { groups: { some: { department: { kind: department } } } };
-  if (/^[0-9a-f-]{36}$/i.test(department)) return { groups: { some: { departmentId: department } } };
-  return {};
+export async function orderListFilter(
+  db: DbClient,
+  actor: Actor,
+  options: { query?: string; status?: OrderStatusFilter; department?: string; workTypes?: readonly string[]; from?: string; to?: string },
+): Promise<Prisma.OrderWhereInput> {
+  const status = options.status ?? "all";
+  const range = options.from && options.to && isValidDateString(options.from) && isValidDateString(options.to) ? { from: options.from, to: options.to } : undefined;
+  const state: Prisma.OrderWhereInput = status === "archived" ? { archivedAt: { not: null } } : await orderStateWhere(db, status, { range, workTypes: options.workTypes });
+  return {
+    AND: [
+      state,
+      orderSearchWhere(options.query ?? "", hasPermission(actor, "customers:view-contact")),
+      orderScope(actor, { includeArchived: status === "archived" }),
+      itemFilter(options.department, options.workTypes),
+    ],
+  };
 }
 
 export async function listOrders(
   db: DbClient,
   actor: Actor,
-  options: { query?: string; status?: OrderStatusFilter; sort?: OrderSort; page?: number; department?: string },
+  options: { query?: string; status?: OrderStatusFilter; sort?: OrderSort; page?: number; department?: string; workTypes?: readonly string[]; from?: string; to?: string },
 ): Promise<{ items: OrderSummary[]; total: number; page: number; pageCount: number }> {
   // Removed orders are listed for the owner only.
   if (options.status === "archived") assertPermission(actor, "orders:archive");
   assertPermission(actor, "orders:view");
-  const view = options.status === "ready" || options.status === "produced" ? await productionViewIds(db, actor, options.status) : null;
-  const where: Prisma.OrderWhereInput = {
-    AND: [
-      orderListWhere(options.query ?? "", options.status ?? "all", hasPermission(actor, "customers:view-contact")),
-      orderScope(actor, { includeArchived: options.status === "archived" }),
-      departmentFilter(options.department),
-      ...(view ? [{ id: { in: view } }] : []),
-    ],
-  };
+  const where = await orderListFilter(db, actor, options);
   const total = await db.order.count({ where });
   const pageCount = Math.max(1, Math.ceil(total / ORDERS_PAGE_SIZE));
   const page = Math.min(Math.max(1, options.page ?? 1), pageCount);
@@ -1696,7 +1671,7 @@ export async function listOrdersForAction(db: DbClient, actor: Actor, action: Or
   assertPermission(actor, "orders:view");
   assertPermission(actor, ACTION_PERMISSION[action]);
   const where: Prisma.OrderWhereInput = {
-    AND: [{ status: { in: [...OPEN_ORDER_STATUSES] } }, orderListWhere(query, "all", hasPermission(actor, "customers:view-contact")), orderScope(actor)],
+    AND: [{ status: { in: [...OPEN_ORDER_STATUSES] } }, orderListWhere(query, hasPermission(actor, "customers:view-contact")), orderScope(actor)],
   };
   const rows = await db.order.findMany({
     where,
@@ -1721,7 +1696,7 @@ export async function listOrdersForAction(db: DbClient, actor: Actor, action: Or
 export async function searchOpenOrders(db: DbClient, actor: Actor, query: string, limit = 8) {
   assertPermission(actor, "orders:view");
   const where: Prisma.OrderWhereInput = {
-    AND: [{ status: { in: [...OPEN_ORDER_STATUSES] } }, orderListWhere(query, "all", hasPermission(actor, "customers:view-contact")), orderScope(actor)],
+    AND: [{ status: { in: [...OPEN_ORDER_STATUSES] } }, orderListWhere(query, hasPermission(actor, "customers:view-contact")), orderScope(actor)],
   };
   const rows = await db.order.findMany({
     where,

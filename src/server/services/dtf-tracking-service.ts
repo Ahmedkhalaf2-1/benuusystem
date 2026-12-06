@@ -1,3 +1,4 @@
+import { toCsv } from "@/lib/csv";
 import type { Prisma } from "@/generated/prisma/client";
 import { assertPermission, hasPermission } from "@/lib/auth/permissions";
 import type { DbClient } from "@/lib/db/prisma";
@@ -226,11 +227,5 @@ export function dtfCsv(data: Awaited<ReturnType<typeof getDtfTracking>>): string
     ...(costs ? ([["تكلفة المتر", (r) => r.materialCostPerMeter], ["تكلفة الخامة", (r) => r.materialCost], ["التزام المورد", (r) => r.supplierObligation], ["اتدفع للمورد", (r) => r.supplierPaid], ["الباقي للمورد", (r) => r.supplierRemaining]] as [string, (r: DtfRow) => string | null | undefined][]) : []),
     ...(payments ? ([["المدفوع (الأوردر كله)", (r) => r.orderPaid], ["الباقي (الأوردر كله)", (r) => r.orderOutstanding]] as [string, (r: DtfRow) => string | null | undefined][]) : []),
   ];
-  const esc = (v: string | number | null | undefined) => {
-    const t = v === null || v === undefined ? "" : String(v);
-    // Neutralize spreadsheet formulas.
-    const safe = /^[=+\-@]/.test(t) && !/^-?\d/.test(t) ? `'${t}` : t;
-    return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
-  };
-  return "﻿" + [cols.map((c) => esc(c[0])).join(","), ...data.rows.map((r) => cols.map((c) => esc(c[1](r))).join(","))].join("\r\n");
+  return toCsv(cols.map((c) => c[0]), data.rows.map((r) => cols.map((c) => c[1](r))));
 }

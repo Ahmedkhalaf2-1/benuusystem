@@ -1,15 +1,16 @@
 import { z } from "zod";
-import type { PrismaClient } from "@/generated/prisma/client";
+import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import type { OrderStatus, QuantityUnit } from "@/generated/prisma/enums";
 import { assertPermission, isOwner } from "@/lib/auth/permissions";
 import type { DbClient } from "@/lib/db/prisma";
-import { dateToString, todayDateString } from "@/lib/dates";
+import { dateToString, isValidDateString, todayDateString } from "@/lib/dates";
 import { AppError } from "@/lib/errors";
 import { centsToDecimalString, toCents } from "@/lib/money";
 import { itemLabel, OPEN_ORDER_STATUSES } from "@/lib/orders/labels";
 import { UNALLOCATED, type ShareStatus } from "@/lib/finance/allocation";
 import type { DepartmentOption } from "@/lib/departments/suggest";
 import type { Actor } from "./actor";
+import { orderStateWhere, type OrderFilter } from "./order-filters";
 import { AUDIT_ACTIONS, recordAudit } from "./audit-service";
 import { departmentGrants, departmentItemWhere, departmentMoneyOrderWhere, departmentOrderWhere, grantItemFilter, requireDepartment, type DepartmentGrant } from "./department-access";
 import { DEPARTMENT_KINDS, SERVICE_CONFIG, SERVICE_TYPES, specLines, type DepartmentKind } from "@/lib/orders/services";
@@ -42,7 +43,7 @@ export const COLLECTIONS_BASIS = "PRO_RATA_OF_PRICED_WORK" as const;
 
 type ItemCounters = { quantity: number; worked: number; ready: number; delivered: number };
 
-function workStatus(orderStatus: OrderStatus, c: ItemCounters): ItemWorkStatus {
+export function workStatus(orderStatus: OrderStatus, c: ItemCounters): ItemWorkStatus {
   if (orderStatus === "CANCELLED") return "CANCELLED";
   if (c.delivered >= c.quantity) return "DELIVERED";
   if (c.ready >= c.quantity) return "READY";
@@ -51,7 +52,7 @@ function workStatus(orderStatus: OrderStatus, c: ItemCounters): ItemWorkStatus {
 }
 
 /** Valid ready / delivered / most-advanced-step counts per item (pieces are never added across steps). */
-async function itemCounters(db: DbClient, items: { id: string; quantity: number }[]): Promise<Map<string, ItemCounters>> {
+export async function itemCounters(db: DbClient, items: { id: string; quantity: number }[]): Promise<Map<string, ItemCounters>> {
   const ids = items.map((i) => i.id);
   const out = new Map<string, ItemCounters>(items.map((i) => [i.id, { quantity: i.quantity, worked: 0, ready: 0, delivered: 0 }]));
   if (ids.length === 0) return out;
@@ -375,23 +376,56 @@ export async function getDepartmentCollections(db: DbClient, actor: Actor, depar
 
 // ───────────────────────────── Department orders ─────────────────────────────
 
-export type DepartmentOrderFilter = "open" | "completed" | "all";
+export type DepartmentOrderFilter = "open" | "completed" | "all" | Exclude<OrderFilter, "all" | "open" | "COMPLETED">;
 export const DEPARTMENT_ORDERS_PAGE_SIZE = 20;
 
 export async function listDepartmentOrders(
   db: DbClient,
   actor: Actor,
   departmentId: string,
-  options: { filter?: DepartmentOrderFilter; page?: number; query?: string } = {},
+  options: { filter?: DepartmentOrderFilter; page?: number; query?: string; from?: string; to?: string; work?: string } = {},
 ): Promise<{ department: DepartmentGrant; items: DepartmentOrderRow[]; total: number; page: number; pageCount: number }> {
   const grant = await requireDepartment(db, actor, departmentId, "work");
   const filter = options.filter ?? "open";
+  // A work-type filter only narrows what the grant reaches (never widens a restricted grant).
+  const narrowed = options.work && (grant.workTypes.length === 0 || grant.workTypes.includes(options.work)) ? { ...grant, workTypes: [options.work] } : grant;
+  const where = await departmentListFilter(db, narrowed, filter, options);
+  const total = await db.order.count({ where });
+  const pageCount = Math.max(1, Math.ceil(total / DEPARTMENT_ORDERS_PAGE_SIZE));
+  const page = Math.min(Math.max(1, options.page ?? 1), pageCount);
+  const orders = await db.order.findMany({
+    where,
+    orderBy: filter === "completed" || filter === "all" || filter === "received" || filter === "delivered" ? [{ receivedDate: "desc" }, { createdAt: "desc" }, { number: "desc" }] : [{ deliveryDate: "asc" }, { number: "asc" }],
+    skip: (page - 1) * DEPARTMENT_ORDERS_PAGE_SIZE,
+    take: DEPARTMENT_ORDERS_PAGE_SIZE,
+    select: ROW_ORDER_SELECT,
+  });
+  let summary: DepartmentFinanceSummary | undefined;
+  if (grant.canViewMoney && orders.length > 0) {
+    summary = summarizeBucket(await loadOrderFinances(db, { id: { in: orders.map((o) => o.id) } }), departmentId);
+  }
+  return { department: grant, items: await buildOrderRows(db, grant, orders, summary), total, page, pageCount };
+}
+
+/**
+ * The filter of a department order list (and of the department dashboard KPI
+ * that links to it): the grant's items + the shared order state
+ * (src/server/services/order-filters.ts) + search. Same query for count and list.
+ */
+export async function departmentListFilter(
+  db: DbClient,
+  grant: DepartmentGrant,
+  filter: DepartmentOrderFilter,
+  options: { query?: string; from?: string; to?: string } = {},
+): Promise<Prisma.OrderWhereInput> {
+  const state: OrderFilter = filter === "completed" ? "COMPLETED" : filter;
+  const range = options.from && options.to && isValidDateString(options.from) && isValidDateString(options.to) ? { from: options.from, to: options.to } : undefined;
   const q = (options.query ?? "").trim().slice(0, 100);
   const numberMatch = /^#?0*(\d{1,9})$/.exec(q);
-  const where = {
+  return {
     AND: [
-      departmentOrderWhere(departmentId, grant.includeHidden, grant.workTypes),
-      filter === "open" ? { status: { in: [...OPEN_ORDER_STATUSES] } } : filter === "completed" ? { status: "COMPLETED" as const } : {},
+      departmentOrderWhere(grant.departmentId, grant.includeHidden, grant.workTypes),
+      await orderStateWhere(db, state, { range, workTypes: grant.workTypes }),
       q
         ? {
             OR: [
@@ -403,21 +437,6 @@ export async function listDepartmentOrders(
         : {},
     ],
   };
-  const total = await db.order.count({ where });
-  const pageCount = Math.max(1, Math.ceil(total / DEPARTMENT_ORDERS_PAGE_SIZE));
-  const page = Math.min(Math.max(1, options.page ?? 1), pageCount);
-  const orders = await db.order.findMany({
-    where,
-    orderBy: filter === "open" ? [{ deliveryDate: "asc" }, { number: "asc" }] : [{ receivedDate: "desc" }, { createdAt: "desc" }, { number: "desc" }],
-    skip: (page - 1) * DEPARTMENT_ORDERS_PAGE_SIZE,
-    take: DEPARTMENT_ORDERS_PAGE_SIZE,
-    select: ROW_ORDER_SELECT,
-  });
-  let summary: DepartmentFinanceSummary | undefined;
-  if (grant.canViewMoney && orders.length > 0) {
-    summary = summarizeBucket(await loadOrderFinances(db, { id: { in: orders.map((o) => o.id) } }), departmentId);
-  }
-  return { department: grant, items: await buildOrderRows(db, grant, orders, summary), total, page, pageCount };
 }
 
 /** One department item with its production detail (no money unless allowed). */

@@ -107,6 +107,9 @@
   --color-green: var(--success);
   --color-green-ink: var(--success-ink);
   --color-green-soft: var(--success-soft);
+  /* Dashboard charts: two categorical series (validated for CVD / contrast in both themes). */
+  --color-viz-1: var(--viz-1);
+  --color-viz-2: var(--viz-2);
   --color-amber: var(--warning);
   --color-amber-ink: var(--warning-ink);
   --color-amber-soft: var(--warning-soft);
@@ -137,6 +140,8 @@
 /* ── Light ── pearl, white sheets, graphite type, sapphire action. */
 :root {
   color-scheme: light;
+  --viz-1: #2864c5;
+  --viz-2: #c4552d;
   --background: #f6f8fb; /* pearl */
   --surface: #ffffff;
   --well: #f1f4f8;
@@ -188,6 +193,8 @@
 /* ── Dark ── designed for the shop floor at night: deep graphite, stepped surfaces. */
 .dark {
   color-scheme: dark;
+  --viz-1: #5b8fe8;
+  --viz-2: #d9734a;
   --background: #12151b;
   --surface: #1c212a;
   --well: #171b22;

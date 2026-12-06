@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { AlarmClock, Boxes, Calculator, ChevronLeft, HardHat, Images, Landmark, ListChecks, Package, Receipt, Route, ScrollText, ShieldCheck, Truck, UsersRound } from "lucide-react";
+import { AlarmClock, Boxes, FileSpreadsheet, Layers, Calculator, ChevronLeft, HardHat, Images, Landmark, ListChecks, Package, Receipt, Route, ScrollText, ShieldCheck, Truck, UsersRound } from "lucide-react";
 import { HueIcon, type Hue } from "@/components/ds/primitives";
 import { SoonBadge } from "@/components/coming-soon";
 import { LogoutButton } from "@/components/layout/logout-button";
@@ -8,6 +8,8 @@ import { ThemeSelect } from "@/components/theme/theme-select";
 import { UserAvatar } from "@/components/layout/user-avatar";
 import { requireUser } from "@/lib/auth/current-user";
 import { hasPermission, ROLE_LABELS, type Permission } from "@/lib/auth/permissions";
+import { prisma } from "@/lib/db/prisma";
+import { hasDepartmentAccess } from "@/server/services/department-access";
 
 export const metadata: Metadata = { title: "المزيد" };
 
@@ -18,20 +20,25 @@ const SECTIONS: { key: string; label: string; description: string; icon: typeof 
   { key: "overdue", label: "فلوس متأخرة", description: "اتسلم كله ولسه عليه فلوس", icon: AlarmClock, href: "/orders/overdue-payments", permission: "payments:view", hue: "red" },
   { key: "expenses", label: "المصاريف", description: "إيجار، كهرباء، مستلزمات…", icon: Receipt, href: "/expenses", permission: "expenses:view", hue: "amber" },
   { key: "workers", label: "العمال", description: "اليومية والشغل والحساب", icon: HardHat, href: "/workers", permission: "workers:view", hue: "rose" },
-  { key: "treasury", label: "الخزنة والحسابات", description: "الفلوس اللي معانا فعلًا في كل حساب", icon: Landmark, href: "/treasury", permission: "treasury:manage", hue: "blue" },
+  { key: "treasury", label: "الخزنة والحسابات", description: "الفلوس اللي معانا فعلًا في كل حساب", icon: Landmark, href: "/treasury", permission: "treasury:view", hue: "blue" },
   { key: "presets", label: "المنتجات الجاهزة", description: "اختصارات «منتج جاهز» في الأوردر", icon: Package, href: "/orders/presets", permission: "users:manage", hue: "violet" },
   { key: "inventory", label: "المخزن", description: "الخامات والمنتجات والأرصدة والاحتياجات والمشتريات", icon: Boxes, href: "/inventory", permission: "inventory:view", hue: "amber" },
   { key: "dtf", label: "متابعة أوردرات DTF", description: "الأمتار المباعة والمستهلكة والمشتريات", icon: ScrollText, href: "/dtf", permission: "dtf:track", hue: "blue" },
   { key: "workflows", label: "مراحل الإنتاج", description: "مراحل كل خدمة (للبنود الجديدة)", icon: Route, href: "/settings/workflows", permission: "workflows:configure", hue: "violet" },
   { key: "designs", label: "أرشيف التصميمات", description: "التصميمات والصور المرفوعة وإعادة استخدامها", icon: Images, href: "/designs", permission: "orders:create", hue: "blue" },
   { key: "options", label: "الاختيارات", description: "ألوان الخيط، أنواع الفينيل، الأماكن، المقاسات…", icon: ListChecks, href: "/settings/options", permission: "options:manage", hue: "violet" },
+  { key: "reports", label: "التقارير والتصدير", description: "كل التقارير وملفات CSV حسب صلاحيتك", icon: FileSpreadsheet, href: "/reports", permission: "orders:view", hue: "blue" },
   { key: "users", label: "المستخدمين والصلاحيات", description: "مين يشوف إيه ويعمل إيه", icon: ShieldCheck, href: "/users", permission: "users:manage", hue: "violet" },
 ];
 
 export default async function MorePage() {
   const user = await requireUser();
 
-  const sections = SECTIONS.filter((section) => hasPermission(user, section.permission));
+  // Department work (technicians, partners, department managers) is reachable from here on phones too.
+  const departments = (await hasDepartmentAccess(prisma, user))
+    ? [{ key: "departments", label: "الأقسام", description: "شغل الأقسام المتاحة لحسابك", icon: Layers, href: "/departments", permission: "dashboard:view" as Permission, hue: "violet" as Hue }]
+    : [];
+  const sections = [...departments, ...SECTIONS.filter((section) => hasPermission(user, section.permission))];
   return (
     <div className="space-y-6">
       {/* Who is signed in */}

@@ -40,7 +40,16 @@ async function lockCustomer(tx: DbTransaction, customerId: string) {
 }
 
 export async function customerCredit(db: DbClient, customerId: string): Promise<Cents> {
-  const rows = await db.customerCreditEntry.groupBy({ by: ["kind"], where: { customerId, voidedAt: null, OR: [{ kind: { in: ["ADVANCE", "FROM_ORDER", "APPLY"] } }, { kind: "REFUND", orderId: null }] }, _sum: { amount: true } });
+  return creditBalance(db, { customerId });
+}
+
+/** Customer credit held for ALL customers (what we owe customers in credit — not cash, not revenue). */
+export async function totalCustomerCredit(db: DbClient): Promise<Cents> {
+  return creditBalance(db, {});
+}
+
+async function creditBalance(db: DbClient, where: { customerId?: string }): Promise<Cents> {
+  const rows = await db.customerCreditEntry.groupBy({ by: ["kind"], where: { ...where, voidedAt: null, OR: [{ kind: { in: ["ADVANCE", "FROM_ORDER", "APPLY"] } }, { kind: "REFUND", orderId: null }] }, _sum: { amount: true } });
   const k = (kind: string) => toCents(rows.find((r) => r.kind === kind)?._sum.amount);
   return k("ADVANCE") + k("FROM_ORDER") - k("APPLY") - k("REFUND");
 }

@@ -10,6 +10,8 @@ import { Boxes,
   Layers,
   PlusCircle,
   Receipt,
+  ScrollText,
+  FileSpreadsheet,
   ShieldCheck,
   Truck,
   UsersRound,
@@ -45,8 +47,8 @@ export const MAIN_NAV: readonly NavItem[] = [
  * do or see there.
  */
 export function mainNavKeys(can: (permission: Permission) => boolean, options: { partner?: boolean } = {}): string[] {
-  // Partners have no company screens: their department work and المزيد only.
-  if (options.partner) return ["departments", "more"];
+  // Partners have no company screens: the dashboard (their departments only), their department work and المزيد.
+  if (options.partner) return ["home", "departments", "more"];
   return MAIN_NAV.filter((item) => {
     if (item.key === "departments") return false;
     if (item.key === "orders") return can("orders:view");
@@ -63,9 +65,11 @@ export const SIDEBAR_EXTRA_NAV: readonly (NavItem & { permission: Permission | n
   { key: "workers", label: "العمال", href: "/workers", icon: HardHat, permission: "workers:view" },
   { key: "suppliers", label: "الموردين", href: "/suppliers", icon: Truck, permission: "suppliers:view-balances" },
   { key: "inventory", label: "المخزن", href: "/inventory", icon: Boxes, permission: "inventory:view" },
+  { key: "dtf", label: "متابعة DTF", href: "/dtf", icon: ScrollText, permission: "dtf:track" },
   { key: "costs", label: "التكاليف", href: "/costs", icon: Calculator, permission: "costs:view" },
   { key: "expenses", label: "المصاريف", href: "/expenses", icon: Receipt, permission: "expenses:view" },
-  { key: "treasury", label: "الخزنة والحسابات", href: "/treasury", icon: Landmark, permission: "treasury:manage" },
+  { key: "treasury", label: "الخزنة والحسابات", href: "/treasury", icon: Landmark, permission: "treasury:view" },
+  { key: "reports", label: "التقارير والتصدير", href: "/reports", icon: FileSpreadsheet, permission: "orders:view" },
   { key: "users", label: "المستخدمين والصلاحيات", href: "/users", icon: ShieldCheck, permission: "users:manage" },
 ];
 

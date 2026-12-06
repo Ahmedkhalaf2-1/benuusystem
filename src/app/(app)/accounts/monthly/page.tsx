@@ -5,7 +5,8 @@ import { FlowCard, FlowHeader } from "@/components/ds/primitives";
 import { Flash } from "@/components/flash";
 import { ConfirmMonthForm, GenerateFixedForm, ReopenMonthForm } from "@/components/finance/monthly-close-forms";
 import { Caveat, egp } from "@/components/reports/report-ui";
-import { requirePermission } from "@/lib/auth/current-user";
+import { redirect } from "next/navigation";
+import { requireUser } from "@/lib/auth/current-user";
 import { hasPermission } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
 import { formatDateAr, formatDateTimeAr, todayDateString } from "@/lib/dates";
@@ -71,8 +72,9 @@ function profitTone(v: string) {
 
 /** «قفل الشهر» — the owner's monthly results, treasury reconciliation and review. */
 export default async function MonthlyClosingPage(props: PageProps<"/accounts/monthly">) {
-  const user = await requirePermission("finance:reports");
-  await requirePermission("treasury:manage");
+  // The owner, or an accountant granted «periods:close» (same rule as the service).
+  const user = await requireUser();
+  if (!hasPermission(user, "periods:close") && !(hasPermission(user, "finance:reports") && hasPermission(user, "treasury:manage"))) redirect("/no-access");
   const sp = await props.searchParams;
   const today = todayDateString();
   const defaultMonth = shiftMonth(today.slice(0, 7), -1);

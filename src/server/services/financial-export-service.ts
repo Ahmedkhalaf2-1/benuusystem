@@ -1,4 +1,5 @@
 import { assertPermission } from "@/lib/auth/permissions";
+import { toCsv, type CsvCell } from "@/lib/csv";
 import type { DbClient } from "@/lib/db/prisma";
 import { AppError } from "@/lib/errors";
 import { EXPENSE_CATEGORY_LABELS } from "@/lib/finance/labels";
@@ -19,13 +20,8 @@ import { getLedger } from "./treasury-service";
 export const EXPORTS = ["customer-statement", "supplier-statement", "department-profit", "treasury", "expenses", "order-profit", "overdue", "budget"] as const;
 export type ExportKind = (typeof EXPORTS)[number];
 
-function csv(header: string[], rows: (string | number | null | undefined)[][]): string {
-  const esc = (v: string | number | null | undefined) => {
-    const t = v === null || v === undefined ? "" : String(v);
-    const safe = /^[=+\-@]/.test(t) && !/^-?\d/.test(t) ? `'${t}` : t; // no spreadsheet formulas
-    return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
-  };
-  return "﻿" + [header, ...rows].map((r) => r.map(esc).join(",")).join("\r\n");
+function csv(header: string[], rows: CsvCell[][]): string {
+  return toCsv(header, rows);
 }
 
 export async function buildFinancialCsv(db: DbClient, actor: Actor, kind: string, p: Record<string, string | undefined>): Promise<{ name: string; body: string }> {

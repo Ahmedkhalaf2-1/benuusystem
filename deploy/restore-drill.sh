@@ -72,9 +72,15 @@ APPLIED="$(q "$SCRATCH" "SELECT count(*) FROM _prisma_migrations WHERE finished_
 log "migrations ok ($APPLIED)"
 
 TABLES="users customers orders order_groups order_group_sizes order_payments suppliers order_costs general_expenses outgoing_payments workers worker_workdays worker_work_logs production_stage_progress production_ready deliveries audit_logs"
+# Phase 2–3 tables (inventory, handovers, accounting). Older backups may predate them: absent ones are reported, not failed.
+TABLES="$TABLES departments department_members design_assets material_requirements procurements stock_movements stock_balances item_handovers placement_handovers financial_accounts treasury_movements customer_receipts customer_credit_entries supplier_payments supplier_credit_entries financial_attachments order_cost_allocations expense_allocations budget_lines monthly_closes monthly_close_events"
 printf '%-28s %10s %10s\n' table restored live
 STATUS=0
 for t in $TABLES; do
+  if [ "$(q "$SCRATCH" "SELECT to_regclass('public.\"$t\"') IS NOT NULL")" != "t" ]; then
+    printf '%-28s %10s %10s\n' "$t" "absent" "-"
+    continue
+  fi
   restored="$(q "$SCRATCH" "SELECT count(*) FROM \"$t\"")"
   live="-"
   if [ -n "${COMPARE_DATABASE_URL:-}" ]; then
@@ -87,6 +93,13 @@ done
 
 SUMS="$(q "$SCRATCH" "SELECT (SELECT coalesce(sum(amount),0) FROM order_payments WHERE voided_at IS NULL)::text || ' / ' || (SELECT coalesce(sum(amount),0) FROM outgoing_payments WHERE voided_at IS NULL)::text")"
 log "money check (valid customer payments / valid outgoing payments): $SUMS"
+if [ "$(q "$SCRATCH" "SELECT to_regclass('public.stock_movements') IS NOT NULL AND to_regclass('public.monthly_closes') IS NOT NULL")" = "t" ]; then
+  EXTRA="$(q "$SCRATCH" "SELECT 'booked costs ' || (SELECT coalesce(sum(amount),0) FROM order_costs WHERE voided_at IS NULL AND is_draft = false)::text
+    || ' / stock movements ' || (SELECT coalesce(sum(quantity),0) FROM stock_movements)::text
+    || ' / invoices ' || (SELECT coalesce(sum(total_price),0) FROM orders WHERE archived_at IS NULL AND status <> 'CANCELLED')::text
+    || ' / closed months ' || (SELECT count(*) FROM monthly_closes WHERE status = 'CLOSED')::text")"
+  log "accounting check: $EXTRA"
+fi
 
 [ "$STATUS" = 0 ] || { echo "row counts: restored backup has MORE rows than live — wrong database compared?" >&2; exit 1; }
 

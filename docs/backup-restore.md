@@ -117,8 +117,14 @@ The drill:
 2. Decrypts with the private key.
 3. Restores with `--exit-on-error`.
 4. Checks that every migration in the repository is applied.
-5. Prints row counts for 17 business tables, and the totals of valid customer
-   payments and valid outgoing payments.
+5. Prints row counts for 17 business tables plus the Phase 2–3 tables
+   (inventory, handovers, treasury, receipts, credits, supplier payments,
+   attachments, allocations, budgets, monthly closes — reported as «absent» on
+   older backups), the totals of valid customer and outgoing payments, and an
+   accounting line (booked costs, Σ stock movements, invoices, closed months).
+   Tested end to end on a service-built dataset in
+   `tests/integration/backup-restore-phase4.test.ts` (restored = source, table
+   by table, by content fingerprint).
 
 Add `COMPARE_DATABASE_URL` (read-only use) to compare row counts with the live
 database. Live can only have grown since the backup. The last line must read

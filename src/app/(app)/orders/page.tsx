@@ -12,13 +12,13 @@ import { buttonVariants } from "@/components/ui/button";
 import { requirePermission } from "@/lib/auth/current-user";
 import { hasPermission } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
-import { formatDateAr } from "@/lib/dates";
+import { formatDateAr, isValidDateString } from "@/lib/dates";
 import { formatMoneyString } from "@/lib/money";
 import { formatNumber } from "@/lib/numbers";
 import { formatOrderNumber, UNIT_LABELS } from "@/lib/orders/labels";
 import { cn } from "@/lib/utils";
 import { listOrders, type OrderSort, type OrderStatusFilter } from "@/server/services/order-service";
-import { DEPARTMENT_KIND_LABELS, DEPARTMENT_KINDS, type DepartmentKind } from "@/lib/orders/services";
+import { DEPARTMENT_KIND_LABELS, DEPARTMENT_KINDS, isDepartmentKind, isServiceType, SERVICE_CONFIG } from "@/lib/orders/services";
 
 export const metadata: Metadata = { title: "كل الأوردرات" };
 
@@ -28,12 +28,17 @@ const FILTERS: { value: OrderStatusFilter; label: string; hint?: string }[] = [
   { value: "NEW", label: "جديدة" },
   { value: "IN_PROGRESS", label: "تحت التنفيذ" },
   { value: "overdue", label: "متأخرة في التسليم" },
+  { value: "materials", label: "مستنية خامات" },
   { value: "ready", label: "جاهزة للتسليم" },
+  { value: "partial", label: "اتسلّم جزء منها" },
   { value: "produced", label: "خلصت إنتاج" },
   { value: "COMPLETED", label: "اتسلّمت" },
   { value: "costs", label: "مستنية التكاليف" },
+  { value: "cost-review", label: "تكاليف محتاجة مراجعة" },
   { value: "CANCELLED", label: "ملغي" },
 ];
+/** Period filters reached from the dashboard (need from/to); shown as a chip only while active. */
+const PERIOD_FILTER_LABELS: Partial<Record<OrderStatusFilter, string>> = { received: "اتسجلت (تاريخ الاستلام) في الفترة", delivered: "اتسلّمت بالكامل في الفترة" };
 
 const SORTS: { value: OrderSort; label: string }[] = [
   // newest/oldest follow the business receipt date; «آخر تسجيل» the real entry time.
@@ -53,25 +58,38 @@ export default async function OrdersPage(props: PageProps<"/orders">) {
   const q = typeof sp.q === "string" ? sp.q.slice(0, 100) : "";
   const canArchive = hasPermission(user, "orders:archive");
   const filters = canArchive ? [...FILTERS, { value: "archived" as const, label: "المحذوفة" }] : FILTERS;
-  const status = pick(sp.status, filters.map((f) => f.value), "all");
+  const from = typeof sp.from === "string" && isValidDateString(sp.from) ? sp.from : "";
+  const to = typeof sp.to === "string" && isValidDateString(sp.to) ? sp.to : "";
+  const hasRange = from !== "" && to !== "" && from <= to;
+  const periodValues = (hasRange ? Object.keys(PERIOD_FILTER_LABELS) : []) as OrderStatusFilter[];
+  const status = pick(sp.status, [...filters.map((f) => f.value), ...periodValues], "all");
   const sort = pick(sp.sort, SORTS.map((s) => s.value), "newest");
   const page = Math.max(1, Number.parseInt(typeof sp.page === "string" ? sp.page : "1", 10) || 1);
-  const department: DepartmentKind | "" = pick<DepartmentKind | "">(sp.department, DEPARTMENT_KINDS, "");
+  // A department kind (EMBROIDERY…) or a department id (legacy «كوفرات» and other departments outside the five kinds).
+  const deptRows = await prisma.department.findMany({ where: { OR: [{ kind: null }, { kind: { notIn: [...DEPARTMENT_KINDS] } }], items: { some: {} } }, orderBy: [{ sortOrder: "asc" }, { name: "asc" }], select: { id: true, name: true } });
+  const department: string = typeof sp.department === "string" && (isDepartmentKind(sp.department) || deptRows.some((d) => d.id === sp.department) || /^[0-9a-f-]{36}$/i.test(sp.department)) ? sp.department : "";
+  const work = typeof sp.work === "string" && isServiceType(sp.work) ? sp.work : "";
+  const usesRange = hasRange && (status === "received" || status === "delivered");
 
-  const result = await listOrders(prisma, user, { query: q, status, sort, page, department: department || undefined });
+  const result = await listOrders(prisma, user, { query: q, status, sort, page, department: department || undefined, workTypes: work ? [work] : undefined, ...(usesRange ? { from, to } : {}) });
   const canCreate = hasPermission(user, "orders:create");
   const showMoney = hasPermission(user, "orders:view-prices");
 
   const linkWith = (patch: Record<string, string>) => {
-    const params = new URLSearchParams({ ...(q ? { q } : {}), status, sort, ...(department ? { department } : {}), ...patch });
+    const params = new URLSearchParams({ ...(q ? { q } : {}), status, sort, ...(department ? { department } : {}), ...(work ? { work } : {}), ...(usesRange ? { from, to } : {}), ...patch });
     if (params.get("status") === "all") params.delete("status");
     if (!params.get("department")) params.delete("department");
+    if (!params.get("work")) params.delete("work");
+    if (!(params.get("status") === "received" || params.get("status") === "delivered")) {
+      params.delete("from");
+      params.delete("to");
+    }
     if (params.get("sort") === "newest") params.delete("sort");
     const qs = params.toString();
     return qs ? `/orders?${qs}` : "/orders";
   };
 
-  const filtered = q !== "" || status !== "all" || department !== "";
+  const filtered = q !== "" || status !== "all" || department !== "" || work !== "";
 
   return (
     <div>
@@ -99,13 +117,13 @@ export default async function OrdersPage(props: PageProps<"/orders">) {
           action="/orders"
           defaultValue={q}
           placeholder="دوّر برقم الأوردر أو اسم العميل أو الموبايل"
-          hidden={{ status: status === "all" ? undefined : status, sort: sort === "newest" ? undefined : sort, department: department || undefined }}
+          hidden={{ status: status === "all" ? undefined : status, sort: sort === "newest" ? undefined : sort, department: department || undefined, work: work || undefined, from: usesRange ? from : undefined, to: usesRange ? to : undefined }}
         />
         <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] lg:mx-0 lg:flex-wrap lg:px-0" aria-label="فلترة بالقسم">
-          {[{ value: "", label: "كل الأقسام" }, ...DEPARTMENT_KINDS.map((k) => ({ value: k, label: DEPARTMENT_KIND_LABELS[k].ar }))].map((d) => (
+          {[{ value: "", label: "كل الأقسام" }, ...DEPARTMENT_KINDS.map((k) => ({ value: k, label: DEPARTMENT_KIND_LABELS[k].ar })), ...deptRows.map((d) => ({ value: d.id, label: d.name }))].map((d) => (
             <Link
               key={d.value || "all"}
-              href={linkWith({ department: d.value, page: "1" })}
+              href={linkWith({ department: d.value, work: "", page: "1" })}
               aria-current={department === d.value ? "true" : undefined}
               className={cn(
                 "inline-flex h-9 shrink-0 items-center rounded-full px-3.5 text-[0.82rem] font-semibold transition-colors",
@@ -116,6 +134,13 @@ export default async function OrdersPage(props: PageProps<"/orders">) {
             </Link>
           ))}
         </div>
+        {(usesRange || work || (department && !isDepartmentKind(department) && !deptRows.some((d) => d.id === department))) && (
+          <p className="flex flex-wrap items-center gap-2 rounded-2xl bg-brand-soft px-3 py-2 text-sm text-brand-ink" data-testid="active-drilldown">
+            {usesRange && <span>{PERIOD_FILTER_LABELS[status]}: {formatDateAr(from)} — {formatDateAr(to)}</span>}
+            {work && <span>نوع الشغل: {SERVICE_CONFIG[work].label}</span>}
+            <Link href={linkWith({ status: "all", work: "", page: "1" })} className="font-semibold underline">شيل الفلتر</Link>
+          </p>
+        )}
         <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] lg:mx-0 lg:flex-wrap lg:px-0" aria-label="فلترة بالحالة">
           {filters.map((f) => (
             <Link
@@ -258,7 +283,7 @@ export default async function OrdersPage(props: PageProps<"/orders">) {
             page={result.page}
             pageCount={result.pageCount}
             basePath="/orders"
-            params={{ q: q || undefined, status: status === "all" ? undefined : status, sort: sort === "newest" ? undefined : sort, department: department || undefined }}
+            params={{ q: q || undefined, status: status === "all" ? undefined : status, sort: sort === "newest" ? undefined : sort, department: department || undefined, work: work || undefined, from: usesRange ? from : undefined, to: usesRange ? to : undefined }}
           />
         </>
       )}
