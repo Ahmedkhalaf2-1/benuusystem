@@ -1,3 +1,6 @@
+import { trailingMonths } from "@/lib/reports/period";
+import { monthLabelAr } from "@/lib/period/month";
+import { todayDateString } from "@/lib/dates";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { CalendarRange, Info, TriangleAlert } from "lucide-react";
@@ -55,6 +58,27 @@ export function PeriodPicker({ period, basePath, extra = {} }: { period: Period;
         <Link href={href({ period: "last" })} className={chip(period.kind === "last")}>
           الشهر السابق
         </Link>
+        <form action={basePath} method="get" className="inline-flex items-center gap-1" aria-label="شهور سابقة">
+          {Object.entries(extra).map(([k, v]) => (
+            <input key={k} type="hidden" name={k} value={v} />
+          ))}
+          <select name="month" aria-label="شهر سابق" defaultValue={period.kind === "month" ? period.from.slice(0, 7) : ""} className="h-10 rounded-full border border-line bg-surface px-3 text-sm">
+            <option value="" disabled>
+              شهور سابقة
+            </option>
+            {trailingMonths(todayDateString(), 14)
+              .slice(0, -2)
+              .reverse()
+              .map((m) => (
+                <option key={m} value={m}>
+                  {monthLabelAr(m)}
+                </option>
+              ))}
+          </select>
+          <button type="submit" className="h-10 rounded-full bg-well px-3 text-sm font-semibold">
+            عرض
+          </button>
+        </form>
         <form action={basePath} method="get" className="inline-flex items-center gap-1" aria-label="شهر معيّن">
           {Object.entries(extra).map(([k, v]) => (
             <input key={k} type="hidden" name={k} value={v} />

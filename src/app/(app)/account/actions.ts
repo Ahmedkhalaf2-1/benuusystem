@@ -8,7 +8,7 @@ import { prisma } from "@/lib/db/prisma";
 import { changeMyPassword, setJobTitle, setMyAvatar, updateMyName } from "@/server/services/account-service";
 import { updateBranding, type BrandingAsset } from "@/server/services/branding-service";
 import { resetSystemData, type ResetResult } from "@/server/services/system-reset-service";
-import { addPayrollAdjustment, approvePayroll, checkIn, checkOut, correctAttendance, markAbsent } from "@/server/services/attendance-service";
+import { addPayrollAdjustment, approvePayroll, checkIn, checkOut, correctAttendance, markAbsent, setPayrollSettings } from "@/server/services/attendance-service";
 import { createWorkerAccount } from "@/server/services/worker-service";
 
 /** Account, settings and people actions. Every service re-checks who may do it. */
@@ -102,4 +102,9 @@ export async function payrollApproveAction(_p: OkResult | null, f: FormData) {
 export async function workerAccountAction(_p: OkResult | null, f: FormData) {
   const user = await requireUser();
   return run([`/workers/${str(f, "workerId")}`], () => createWorkerAccount(prisma, user, { workerId: str(f, "workerId"), email: f.get("email"), password: f.get("password"), ownerPassword: f.get("ownerPassword") }));
+}
+
+export async function payrollSettingsAction(_p: OkResult | null, f: FormData) {
+  const user = await requireUser();
+  return run(["/workers/payroll"], () => setPayrollSettings(prisma, user, { overtimePaid: f.get("overtimePaid") === "on", overtimeMultiplier: str(f, "overtimeMultiplier") }));
 }

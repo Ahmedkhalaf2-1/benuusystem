@@ -1,3 +1,4 @@
+import { redirect } from "next/navigation";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -16,7 +17,8 @@ import { BackLink } from "@/components/page-header";
 import { ResetPasswordForm } from "@/components/users/account-forms";
 import { RoleTemplateForm } from "@/components/users/role-template-form";
 import { AccountStatusForm, PermissionEditor, RevokeSessionsForm } from "@/components/users/permission-editor";
-import { requirePermission } from "@/lib/auth/current-user";
+import { requireUser } from "@/lib/auth/current-user";
+import { canManageAccounts, isOwner } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
 import { formatDateTimeAr } from "@/lib/dates";
 import { formatNumber } from "@/lib/numbers";
@@ -38,13 +40,15 @@ const FLASH: Record<string, string> = {
 };
 
 export default async function UserAccessPage(props: PageProps<"/users/[id]">) {
-  const user = await requirePermission("users:manage");
+  const user = await requireUser();
+  if (!canManageAccounts(user)) redirect("/no-access");
   const { id } = await props.params;
   const { saved } = await props.searchParams;
   const account = await getAccount(prisma, user, id);
   if (!account) notFound();
   const partner = account.role === "PARTNER";
-  const editable = (account.role === "STAFF" || partner) && account.id !== user.id;
+  // Delegated managers edit plain staff only (the server enforces the same boundary).
+  const editable = (account.role === "STAFF" || (partner && isOwner(user))) && account.id !== user.id;
   const departments = editable ? await getAccountDepartments(prisma, user, account.id) : null;
   const settlement = partner && editable ? await getPartnerAccountSettlement(prisma, user, account.id) : null;
   const jobTitle = (await prisma.user.findUnique({ where: { id: account.id }, select: { jobTitle: true } }))?.jobTitle ?? null;

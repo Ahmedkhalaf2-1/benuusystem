@@ -62,12 +62,43 @@ async function workerFor(db: DbClient, actor: Actor, workerId: string | undefine
   return { worker: w, self };
 }
 
-/** Wage of a worked day: hourly (minutes worked, capped at the shift) or the daily wage. */
-function wageFor(w: { hourlyRate: { toString(): string } | null; dailyWage: { toString(): string } }, workedMinutes: number, scheduled: number | null): Cents {
+/**
+ * Overtime policy (owner setting, «إعدادات المرتبات»): minutes worked beyond
+ * the scheduled shift are unpaid (default — the rule before this setting
+ * existed) or paid at a multiplier of the hourly rate (e.g. 1 or 1.5).
+ * Applies to hourly workers only; daily-wage workers keep their daily wage.
+ */
+export type PayrollSettings = { overtimePaid: boolean; overtimeMultiplier: string };
+export const DEFAULT_PAYROLL_SETTINGS: PayrollSettings = { overtimePaid: false, overtimeMultiplier: "1.00" };
+
+export async function getPayrollSettings(db: DbClient): Promise<PayrollSettings> {
+  const row = await db.systemSetting.findUnique({ where: { key: "payroll" } });
+  return row ? { ...DEFAULT_PAYROLL_SETTINGS, ...(row.value as Partial<PayrollSettings>) } : DEFAULT_PAYROLL_SETTINGS;
+}
+
+export async function setPayrollSettings(db: PrismaClient, actor: Actor, payload: { overtimePaid: unknown; overtimeMultiplier: unknown }) {
+  assertPermission(actor, "workers:pay");
+  const m = String(payload.overtimeMultiplier ?? "1").trim();
+  if (!/^\d(\.\d{1,2})?$/.test(m) || Number(m) < 1 || Number(m) > 3) bad("overtimeMultiplier", "المعامل من 1 لـ 3 (مثال: 1.5)");
+  const next: PayrollSettings = { overtimePaid: payload.overtimePaid === true || payload.overtimePaid === "on", overtimeMultiplier: Number(m).toFixed(2) };
+  const before = await getPayrollSettings(db);
+  await db.$transaction(async (tx) => {
+    await tx.systemSetting.upsert({ where: { key: "payroll" }, create: { key: "payroll", value: next }, update: { value: next } });
+    await recordAudit(tx, { userId: actor.id, action: AUDIT_ACTIONS.PAYROLL_ADJUSTED, entityType: "SystemSetting", entityId: "payroll", metadata: { settings: true, before, after: next } });
+  });
+  return next;
+}
+
+/** Wage of a worked day: hourly (shift minutes + overtime per setting) or the daily wage. */
+export function wageFor(w: { hourlyRate: { toString(): string } | null; dailyWage: { toString(): string } }, workedMinutes: number, scheduled: number | null, settings: PayrollSettings = DEFAULT_PAYROLL_SETTINGS): Cents {
   if (w.hourlyRate === null) return toCents(w.dailyWage);
-  const eligible = scheduled !== null ? Math.min(workedMinutes, scheduled) : workedMinutes;
   const rate = toCents(w.hourlyRate);
-  return (rate * BigInt(eligible) + 30n) / 60n;
+  const regular = scheduled !== null ? Math.min(workedMinutes, scheduled) : workedMinutes;
+  const over = scheduled !== null ? Math.max(0, workedMinutes - scheduled) : 0;
+  const mult = BigInt(Math.round(Number(settings.overtimeMultiplier) * 100));
+  // Exact piasters: rate × minutes / 60 (+ overtime × multiplier / 100), rounded half up once.
+  const num = rate * BigInt(regular) * 100n + (settings.overtimePaid ? rate * BigInt(over) * mult : 0n);
+  return (num + 3000n) / 6000n;
 }
 
 export async function checkIn(db: PrismaClient, actor: Actor, payload: { workerId?: string; now?: Date } = {}) {
@@ -101,7 +132,7 @@ export async function checkOut(db: PrismaClient, actor: Actor, payload: { worker
     const date = dateToString(open.workDate);
     await assertPeriodOpen(tx, date, "الانصراف");
     const worked = Math.floor((now.getTime() - open.checkInAt!.getTime()) / 60000);
-    const wage = wageFor(worker, worked, open.scheduledMinutes);
+    const wage = wageFor(worker, worked, open.scheduledMinutes, await getPayrollSettings(tx));
     const workdayId = await upsertWorkday(tx, actor, worker.id, date, wage);
     await tx.attendanceRecord.update({ where: { id: open.id }, data: { checkOutAt: now, workedMinutes: worked, workdayId, version: { increment: 1 } } });
     await recordAudit(tx, { userId: actor.id, action: AUDIT_ACTIONS.ATTENDANCE_CHECK_OUT, entityType: "AttendanceRecord", entityId: open.id, metadata: { workerId: worker.id, date, at: now.toISOString(), workedMinutes: worked, wage: centsToDecimalString(wage), departmentId: worker.departmentId } });
@@ -148,7 +179,7 @@ const correctSchema = z.object({
 });
 
 /** Cairo wall time on a business date → instant. */
-function cairoInstant(date: string, time: string): Date {
+export function cairoInstant(date: string, time: string): Date {
   const guess = new Date(`${date}T${time}:00Z`);
   const offset = cairoMinutes(guess) - (guess.getUTCHours() * 60 + guess.getUTCMinutes());
   const fixed = ((offset + 720 + 1440) % 1440) - 720;
@@ -179,7 +210,7 @@ export async function correctAttendance(db: PrismaClient, actor: Actor, payload:
     const late = start === null ? 0 : Math.max(0, cairoMinutes(inAt) - start);
     const worked = outAt ? Math.floor((outAt.getTime() - inAt.getTime()) / 60000) : null;
     let workdayId = rec.workdayId;
-    if (outAt && worked !== null) workdayId = await upsertWorkday(tx, actor, rec.workerId, date, wageFor(rec.worker, worked, rec.scheduledMinutes));
+    if (outAt && worked !== null) workdayId = await upsertWorkday(tx, actor, rec.workerId, date, wageFor(rec.worker, worked, rec.scheduledMinutes, await getPayrollSettings(tx)));
     await tx.attendanceRecord.update({ where: { id: rec.id }, data: { status: "PRESENT", checkInAt: inAt, checkOutAt: outAt, lateMinutes: late, workedMinutes: worked, workdayId, version: { increment: 1 } } });
     await recordAudit(tx, {
       userId: actor.id,

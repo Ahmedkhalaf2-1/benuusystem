@@ -2,7 +2,7 @@ import { AppHeader } from "@/components/layout/app-header";
 import { BottomNav } from "@/components/layout/bottom-nav";
 import { SidebarNav } from "@/components/layout/sidebar-nav";
 import { requireUser } from "@/lib/auth/current-user";
-import { hasPermission, homePathFor, isPartner } from "@/lib/auth/permissions";
+import { canManageAccounts, hasPermission, homePathFor, isPartner } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
 import { SIDEBAR_EXTRA_NAV, mainNavKeys } from "@/lib/navigation";
 import { hasDepartmentAccess } from "@/server/services/department-access";
@@ -27,7 +27,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
   ]);
   const brandIcon = brandingAssetUrl(branding, "icon");
   const avatarUrl = me?.avatarKey ? `/api/account/avatar/${user.id}?v=${me.updatedAt.getTime()}` : null;
-  const extraKeys = partner ? [] : SIDEBAR_EXTRA_NAV.filter((i) => (i.permission === null ? departments : hasPermission(user, i.permission))).map((i) => i.key);
+  const extraKeys = partner ? [] : SIDEBAR_EXTRA_NAV.filter((i) => (i.key === "users" ? canManageAccounts(user) : i.permission === null ? departments : hasPermission(user, i.permission))).map((i) => i.key);
 
   return (
     <div className="min-h-dvh">

@@ -1,9 +1,11 @@
+import { redirect } from "next/navigation";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ChevronLeft, ShieldCheck } from "lucide-react";
 import { CreateStaffForm } from "@/components/users/account-forms";
 import { UserAvatar } from "@/components/layout/user-avatar";
-import { requirePermission } from "@/lib/auth/current-user";
+import { requireUser } from "@/lib/auth/current-user";
+import { canManageAccounts } from "@/lib/auth/permissions";
 import { ROLE_LABELS } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
 import { formatNumber } from "@/lib/numbers";
@@ -13,7 +15,8 @@ import { listAccounts } from "@/server/services/staff-access-service";
 export const metadata: Metadata = { title: "إدارة المستخدمين والصلاحيات" };
 
 export default async function UsersPage() {
-  const user = await requirePermission("users:manage");
+  const user = await requireUser();
+  if (!canManageAccounts(user)) redirect("/no-access");
   const accounts = await listAccounts(prisma, user);
   const staff = accounts.filter((a) => a.role === "STAFF");
   const owners = accounts.filter((a) => a.role === "OWNER_ADMIN");

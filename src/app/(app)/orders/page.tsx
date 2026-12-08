@@ -176,6 +176,11 @@ export default async function OrdersPage(props: PageProps<"/orders">) {
             </div>
           </details>
         </div>
+        {(hasPermission(user, "production:view") || hasPermission(user, "deliveries:view")) && (
+          <Link href="/orders/history" className="me-4 inline-flex text-sm font-semibold text-violet hover:underline">
+            سجل الإنتاج والتسليم بالشهر
+          </Link>
+        )}
         {hasPermission(user, "payments:view") && (
           <Link href="/orders/overdue-payments" className="inline-flex text-sm font-semibold text-red hover:underline">
             فلوس متأخرة بعد التسليم (١٠ أيام)

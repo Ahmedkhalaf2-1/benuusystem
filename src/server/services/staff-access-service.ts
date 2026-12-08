@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { PrismaClient } from "@/generated/prisma/client";
 import type { Role } from "@/generated/prisma/enums";
 import { PERMISSION_INFO, missingDependencies } from "@/lib/auth/permission-catalog";
-import { STAFF_GRANTABLE, assertPermission, effectiveStaffPermissions, isGrantable, isOwner, type GrantablePermission } from "@/lib/auth/permissions";
+import { STAFF_GRANTABLE, assertPermission, effectiveStaffPermissions, hasPermission, isGrantable, isOwner, permissionsFor, type GrantablePermission } from "@/lib/auth/permissions";
 import type { DbClient, DbTransaction } from "@/lib/db/prisma";
 import { AppError } from "@/lib/errors";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
@@ -54,7 +54,7 @@ export type StaffAccountSummary = {
 };
 
 export async function listAccounts(db: DbClient, actor: Actor): Promise<StaffAccountSummary[]> {
-  assertPermission(actor, "users:manage");
+  requireAccountManager(actor);
   const now = new Date();
   const rows = await db.user.findMany({
     orderBy: [{ role: "asc" }, { isActive: "desc" }, { name: "asc" }],
@@ -98,7 +98,7 @@ export type StaffAccountDetails = StaffAccountSummary & {
 };
 
 export async function getAccount(db: DbClient, actor: Actor, userId: string): Promise<StaffAccountDetails | null> {
-  assertPermission(actor, "users:manage");
+  requireAccountManager(actor);
   if (!UUID.safeParse(userId).success) return null;
   const now = new Date();
   const u = await db.user.findUnique({
@@ -165,7 +165,39 @@ async function lockStaffAccount(tx: DbTransaction, actor: Actor, userId: string,
   if (expectedVersion !== undefined && expectedVersion !== row.permissions_version) {
     throw new AppError("CONFLICT", "الحساب ده اتعدّل من شوية. افتح الصفحة تاني وراجع قبل ما تحفظ.");
   }
+  assertDelegateTarget(actor, row);
   return row;
+}
+
+/**
+ * Owner, or a delegated manager (users:delegate). Delegates are bounded by
+ * assertDelegateTarget / assertWithinScope on every change.
+ */
+function requireAccountManager(actor: Actor) {
+  if (isOwner(actor)) return;
+  assertPermission(actor, "users:delegate");
+}
+const isDelegate = (actor: Actor) => !isOwner(actor);
+
+/** A delegate may change only plain STAFF accounts that are not managers themselves. */
+function assertDelegateTarget(actor: Actor, row: { role: string; permissions: string[] }) {
+  if (!isDelegate(actor)) return;
+  if (row.role !== "STAFF") throw new AppError("FORBIDDEN", "حسابات الشركاء بيديرها المالك بس");
+  if (effectiveStaffPermissions(row.permissions).includes("users:delegate")) throw new AppError("FORBIDDEN", "مينفعش تعدّل حساب مدير تاني");
+}
+
+/**
+ * A delegate grants at most what they hold (never users:delegate), and never
+ * touches grants outside their own scope that the account already has.
+ */
+function assertWithinScope(actor: Actor, before: readonly string[], wanted: readonly string[]) {
+  if (!isDelegate(actor)) return;
+  const mine = new Set<string>(permissionsFor(actor));
+  mine.delete("users:delegate");
+  const outsideBefore = before.filter((p) => !mine.has(p));
+  const outsideAfter = wanted.filter((p) => !mine.has(p));
+  const same = outsideBefore.length === outsideAfter.length && outsideBefore.every((p) => outsideAfter.includes(p));
+  if (!same) throw new AppError("FORBIDDEN", "مينفعش تدي أو تشيل صلاحية مش معاك إنت");
 }
 
 function requireOwnerActor(actor: Actor) {
@@ -183,7 +215,7 @@ const permissionsInputSchema = z.object({
 });
 
 export async function updateStaffPermissions(db: PrismaClient, actor: Actor, payload: unknown) {
-  requireOwnerActor(actor);
+  requireAccountManager(actor);
   const parsed = permissionsInputSchema.safeParse(payload);
   if (!parsed.success) throw new AppError("VALIDATION_ERROR", "البيانات المرسلة غير صحيحة");
   const input = parsed.data;
@@ -201,6 +233,8 @@ export async function updateStaffPermissions(db: PrismaClient, actor: Actor, pay
     const row = await lockStaffAccount(tx, actor, input.userId, input.expectedVersion);
     // Partners never hold company-wide permissions; their access is per department.
     if (row.role === "PARTNER") throw new AppError("FORBIDDEN", "حساب الشريك مالوش صلاحيات عامة — حدد الأقسام اللي يشوفها بس.");
+    assertDelegateTarget(actor, row);
+    assertWithinScope(actor, effectiveStaffPermissions(row.permissions), wanted);
     const before = effectiveStaffPermissions(row.permissions);
     const added = wanted.filter((k) => !before.includes(k));
     const removed = before.filter((k) => !wanted.includes(k));
@@ -259,7 +293,7 @@ export async function applyRoleTemplate(db: PrismaClient, actor: Actor, payload:
 
 /** Activate / deactivate a STAFF account. Deactivation ends every session immediately. */
 export async function setStaffActive(db: PrismaClient, actor: Actor, payload: { userId: unknown; active: unknown; expectedVersion: unknown }) {
-  requireOwnerActor(actor);
+  requireAccountManager(actor);
   const userId = UUID.safeParse(payload.userId);
   const version = z.coerce.number().int().min(0).safeParse(payload.expectedVersion);
   if (!userId.success || !version.success || typeof payload.active !== "boolean") throw new AppError("VALIDATION_ERROR", "البيانات المرسلة غير صحيحة");
@@ -282,7 +316,7 @@ export async function setStaffActive(db: PrismaClient, actor: Actor, payload: { 
 
 /** Sign a STAFF account out on every device (e.g. a lost phone). */
 export async function revokeStaffSessions(db: PrismaClient, actor: Actor, payload: { userId: unknown }) {
-  requireOwnerActor(actor);
+  requireAccountManager(actor);
   const userId = UUID.safeParse(payload.userId);
   if (!userId.success) throw new AppError("NOT_FOUND", "الحساب مش موجود");
   return db.$transaction(async (tx) => {
@@ -308,7 +342,7 @@ async function reauthenticateOwner(db: PrismaClient, actor: Actor, ownerPassword
   const failures = await db.auditLog.count({ where: { userId: actor.id, action: AUDIT_ACTIONS.OWNER_REAUTH_FAILED, createdAt: { gte: since } } });
   if (failures >= REAUTH_FAILURES_PER_15_MIN) throw new AppError("RATE_LIMITED", "محاولات كتير بكلمة سر غلط. استنى ربع ساعة وجرّب تاني.");
   const owner = await db.user.findUnique({ where: { id: actor.id }, select: { passwordHash: true, isActive: true, role: true } });
-  const ok = owner?.isActive && owner.role === "OWNER_ADMIN" && typeof ownerPassword === "string" && ownerPassword.length > 0 && (await verifyPassword(owner.passwordHash, ownerPassword));
+  const ok = owner?.isActive && (owner.role === "OWNER_ADMIN" || (owner.role === "STAFF" && hasPermission(actor, "users:delegate"))) && typeof ownerPassword === "string" && ownerPassword.length > 0 && (await verifyPassword(owner.passwordHash, ownerPassword));
   if (!ok) {
     await recordAudit(db, { userId: actor.id, action: AUDIT_ACTIONS.OWNER_REAUTH_FAILED, entityType: "User", entityId: actor.id, metadata: { source: SOURCE } });
     throw new AppError("VALIDATION_ERROR", "كلمة السر بتاعتك غلط", { fieldErrors: { ownerPassword: ["كلمة السر بتاعتك غلط"] } });
@@ -338,9 +372,10 @@ export async function createStaffAccount(
   actor: Actor,
   payload: { name: unknown; email: unknown; password: unknown; ownerPassword: unknown; kind?: unknown },
 ): Promise<{ userId: string }> {
-  requireOwnerActor(actor);
+  requireAccountManager(actor);
   const kind = payload.kind === undefined || payload.kind === null || payload.kind === "" ? "STAFF" : payload.kind;
   if (kind !== "STAFF" && kind !== "PARTNER") throw new AppError("VALIDATION_ERROR", undefined, { fieldErrors: { kind: ["اختار نوع الحساب"] } });
+  if (kind === "PARTNER" && isDelegate(actor)) throw new AppError("FORBIDDEN", "حسابات الشركاء بيعملها المالك بس");
   const name = field(userNameSchema, payload.name, "name");
   const email = field(emailSchema, payload.email, "email");
   const password = field(newPasswordSchema, payload.password, "password");
@@ -357,7 +392,7 @@ export async function createStaffAccount(
 
 /** Sets a STAFF account's password and signs it out everywhere. Owner only, with re-authentication. */
 export async function resetStaffPassword(db: PrismaClient, actor: Actor, payload: { userId: unknown; password: unknown; ownerPassword: unknown }) {
-  requireOwnerActor(actor);
+  requireAccountManager(actor);
   const userId = UUID.safeParse(payload.userId);
   if (!userId.success) throw new AppError("NOT_FOUND", "الحساب مش موجود");
   const password = field(newPasswordSchema, payload.password, "password");

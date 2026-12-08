@@ -138,6 +138,12 @@ export const PERMISSIONS = [
   "periods:close",
   /** Download financial CSV exports. */
   "finance:export",
+  /**
+   * Phase 3 — delegated account management («مدير مفوّض»): manage STAFF
+   * accounts only, granting at most the permissions the manager holds.
+   * Never owners, partners, other managers or themselves.
+   */
+  "users:delegate",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -199,6 +205,7 @@ export const STAFF_GRANTABLE = [
   "finance:department-profit",
   "periods:close",
   "finance:export",
+  "users:delegate",
 ] as const satisfies readonly Permission[];
 
 export type GrantablePermission = (typeof STAFF_GRANTABLE)[number];
@@ -245,7 +252,13 @@ export const PERMISSION_REQUIRES: Partial<Record<GrantablePermission, readonly G
   "finance:department-profit": ["orders:view-prices", "costs:view"],
   "periods:close": ["finance:department-profit", "expenses:view", "treasury:view"],
   "finance:export": [],
+  "users:delegate": [],
 };
+
+/** Owner, or a manager with delegated account management. */
+export function canManageAccounts(user: PermissionSubject | null | undefined): boolean {
+  return hasPermission(user, "users:manage") || hasPermission(user, "users:delegate");
+}
 
 export function isGrantable(key: string): key is GrantablePermission {
   return (STAFF_GRANTABLE as readonly string[]).includes(key);

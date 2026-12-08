@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { payrollAdjustAction, payrollApproveAction } from "@/app/(app)/account/actions";
+import { payrollAdjustAction, payrollApproveAction, payrollSettingsAction } from "@/app/(app)/account/actions";
 import { ActionForm, Inline, inputClass } from "@/components/inventory/action-form";
 import { PageHeader } from "@/components/page-header";
 import { MonthPicker } from "@/components/period/month-picker";
@@ -10,7 +10,7 @@ import { prisma } from "@/lib/db/prisma";
 import { formatMoneyString, toCents } from "@/lib/money";
 import { currentMonthKey, previousMonthKey, resolveMonth } from "@/lib/period/month";
 import { cn } from "@/lib/utils";
-import { getPayroll, laborByDepartment } from "@/server/services/attendance-service";
+import { getPayroll, getPayrollSettings, laborByDepartment } from "@/server/services/attendance-service";
 
 export const metadata: Metadata = { title: "المرتبات" };
 
@@ -24,7 +24,7 @@ export default async function PayrollPage(props: PageProps<"/workers/payroll">) 
   const user = await requirePermission("workers:view-pay");
   const sp = await props.searchParams;
   const month = resolveMonth(typeof sp.month === "string" ? sp.month : null);
-  const [rows, byDept] = await Promise.all([getPayroll(prisma, user, month.key), laborByDepartment(prisma, user, month.key)]);
+  const [rows, byDept, settings] = await Promise.all([getPayroll(prisma, user, month.key), laborByDepartment(prisma, user, month.key), getPayrollSettings(prisma)]);
   const canPay = hasPermission(user, "workers:pay");
   return (
     <div className="mx-auto max-w-5xl space-y-4">
@@ -80,6 +80,16 @@ export default async function PayrollPage(props: PageProps<"/workers/payroll">) 
             <p className="mt-2 text-xs text-graphite">الدفع الفعلي من صفحة العامل («دفع لعامل») — بيطلع من الخزنة مرة واحدة.</p>
           </details>
         </div>
+      )}
+      {canPay && (
+        <details className="rounded-2xl border border-line bg-surface p-4" data-testid="payroll-settings">
+          <summary className="cursor-pointer font-semibold">إعدادات الوقت الإضافي — {settings.overtimePaid ? `بيتحسب ×${settings.overtimeMultiplier}` : "مش بيتحسب"}</summary>
+          <ActionForm action={payrollSettingsAction} submitLabel="حفظ" className="mt-2">
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="overtimePaid" defaultChecked={settings.overtimePaid} className="size-4" /> احسب الوقت الزيادة عن الوردية (للعمال بأجر الساعة)</label>
+            <Inline label="المعامل (1 = نفس أجر الساعة، 1.5 = ساعة ونص)"><input name="overtimeMultiplier" defaultValue={settings.overtimeMultiplier} inputMode="decimal" className={inputClass} dir="ltr" /></Inline>
+            <p className="text-xs text-graphite">بيتطبق على الأيام اللي بتتقفل (انصراف أو تصحيح) بعد الحفظ — الأيام اللي فاتت بتفضل زي ما اتحسبت.</p>
+          </ActionForm>
+        </details>
       )}
       <section className="rounded-2xl border border-line bg-surface p-4" data-testid="labor-by-department">
         <h2 className="mb-2 font-display font-semibold">تكلفة العمالة حسب القسم</h2>

@@ -121,6 +121,13 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
       { key: "finance:export", label: "ينزّل تقارير مالية CSV", hint: "كل تقرير محتاج صلاحية عرضه كمان", kind: "read", sensitive: true },
     ],
   },
+  {
+    key: "accounts",
+    label: "إدارة الحسابات",
+    items: [
+      { key: "users:delegate", label: "يدير حسابات الموظفين (مدير مفوّض)", hint: "يعمل حسابات موظفين ويديهم من صلاحياته هو بس — مش المالك ولا الشركاء ولا المديرين التانيين", kind: "write", sensitive: true },
+    ],
+  },
 ];
 
 export const PERMISSION_INFO: Record<GrantablePermission, PermissionInfo> = Object.fromEntries(

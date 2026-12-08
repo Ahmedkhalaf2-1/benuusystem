@@ -649,6 +649,32 @@ function requireOwner(actor: Actor) {
   if (!isOwner(actor)) throw new AppError("FORBIDDEN");
 }
 
+/** Owner, or a delegated manager (users:delegate) — bounded by delegateDepartmentCheck. */
+function requireMembershipManager(actor: Actor) {
+  if (isOwner(actor)) return;
+  assertPermission(actor, "users:delegate");
+}
+
+/**
+ * A delegate changes a STAFF account's access only to a department they
+ * belong to, and only with switches / work types they hold there themselves.
+ */
+async function delegateDepartmentCheck(tx: DbClient, actor: Actor, userId: string, departmentId: string, wanted?: Record<string, unknown> & { workTypes?: string[] }) {
+  if (isOwner(actor)) return;
+  const target = await tx.user.findUnique({ where: { id: userId }, select: { role: true, permissions: true } });
+  if (!target || target.role !== "STAFF") throw new AppError("FORBIDDEN", "حسابات الشركاء بيديرها المالك بس");
+  if (target.permissions.includes("users:delegate")) throw new AppError("FORBIDDEN", "مينفعش تعدّل حساب مدير تاني");
+  const mine = (await departmentGrants(tx, actor)).find((g) => g.departmentId === departmentId);
+  if (!mine) throw new AppError("FORBIDDEN", "مالكش دخول على القسم ده");
+  if (!wanted) return;
+  const flags = mine as unknown as Record<string, unknown>;
+  for (const [k, v] of Object.entries(wanted)) {
+    if (k === "workTypes" || k === "userId" || k === "departmentId" || k === "canViewWork") continue;
+    if (v === true && flags[k] !== true) throw new AppError("FORBIDDEN", "مينفعش تدي صلاحية في القسم مش معاك إنت");
+  }
+  if (mine.workTypes.length > 0 && (!wanted.workTypes?.length || wanted.workTypes.some((t) => !mine.workTypes.includes(t)))) throw new AppError("FORBIDDEN", "مينفعش تدي أنواع شغل مش معاك");
+}
+
 const nameSchema = z.string({ error: "اكتب اسم القسم" }).trim().min(2, "اكتب اسم القسم").max(80, "الاسم طويل جدًا");
 
 function bad(field: string, message: string): never {
@@ -744,7 +770,7 @@ export async function listDepartmentsForAdmin(db: DbClient, actor: Actor) {
 
 /** One account's department access (users page). */
 export async function getAccountDepartments(db: DbClient, actor: Actor, userId: string): Promise<{ all: { id: string; name: string; isActive: boolean; kind: string | null }[]; memberships: MembershipView[] }> {
-  requireOwner(actor);
+  requireMembershipManager(actor);
   const [all, rows] = await Promise.all([
     db.department.findMany({ orderBy: [{ sortOrder: "asc" }, { name: "asc" }], select: { id: true, name: true, isActive: true, kind: true } }),
     z.uuid().safeParse(userId).success
@@ -815,12 +841,13 @@ async function memberTarget(tx: DbClient, actor: Actor, userId: string) {
  * (the row is kept so the owner can switch it back on). Owner only, audited.
  */
 export async function setDepartmentMembership(db: PrismaClient, actor: Actor, payload: unknown) {
-  requireOwner(actor);
+  requireMembershipManager(actor);
   const parsed = membershipSchema.safeParse(payload);
   if (!parsed.success) throw new AppError("VALIDATION_ERROR", "البيانات المرسلة غير صحيحة");
   const input = parsed.data;
   return db.$transaction(async (tx) => {
     const user = await memberTarget(tx, actor, input.userId);
+    await delegateDepartmentCheck(tx, actor, input.userId, input.departmentId, input);
     const dep = await tx.department.findUnique({ where: { id: input.departmentId }, select: { name: true, kind: true } });
     if (!dep) throw new AppError("NOT_FOUND", "القسم مش موجود");
     const workTypes = [...new Set(input.workTypes)].sort();
@@ -870,12 +897,13 @@ export async function setDepartmentMembership(db: PrismaClient, actor: Actor, pa
 
 /** Removes an account's access to a department entirely. Applies on the next request. */
 export async function revokeDepartmentMembership(db: PrismaClient, actor: Actor, payload: { userId: unknown; departmentId: unknown }) {
-  requireOwner(actor);
+  requireMembershipManager(actor);
   const userId = z.uuid().safeParse(payload.userId);
   const departmentId = z.uuid().safeParse(payload.departmentId);
   if (!userId.success || !departmentId.success) throw new AppError("NOT_FOUND", "الحساب مش موجود");
   return db.$transaction(async (tx) => {
     const user = await memberTarget(tx, actor, userId.data);
+    await delegateDepartmentCheck(tx, actor, userId.data, departmentId.data);
     const { count } = await tx.departmentMember.deleteMany({ where: { userId: userId.data, departmentId: departmentId.data } });
     if (count === 0) return { changed: false };
     await recordAudit(tx, {
