@@ -40,19 +40,27 @@ export type DepartmentGrant = {
    * A restricted grant never carries money or collections.
    */
   workTypes: string[];
+  /** Phase 3: independent per-department permissions (owner: all). */
+  canViewOrderDetails: boolean;
+  canRecordDelivery: boolean;
+  canViewCosts: boolean;
+  canViewAccounting: boolean;
+  canViewPurchases: boolean;
+  canViewExpenses: boolean;
+  canViewInventory: boolean;
 };
 
 /** Every department this actor may see, in display order. */
 export async function departmentGrants(db: DbClient, actor: Actor): Promise<DepartmentGrant[]> {
   if (isOwner(actor)) {
     const all = await db.department.findMany({ orderBy: [{ sortOrder: "asc" }, { name: "asc" }], select: { id: true, name: true, isActive: true } });
-    return all.map((d) => ({ departmentId: d.id, name: d.name, isActive: d.isActive, canViewMoney: true, canRecordProduction: true, canViewCollections: true, canViewSettlements: true, includeHidden: true, workTypes: [] }));
+    return all.map((d) => ({ departmentId: d.id, name: d.name, isActive: d.isActive, canViewMoney: true, canRecordProduction: true, canViewCollections: true, canViewSettlements: true, includeHidden: true, workTypes: [], canViewOrderDetails: true, canRecordDelivery: true, canViewCosts: true, canViewAccounting: true, canViewPurchases: true, canViewExpenses: true, canViewInventory: true }));
   }
   if (actor.role !== "STAFF" && actor.role !== "PARTNER") return [];
   const rows = await db.departmentMember.findMany({
     where: { userId: actor.id, canViewWork: true, department: { isActive: true }, user: { isActive: true } },
     orderBy: [{ department: { sortOrder: "asc" } }, { department: { name: "asc" } }],
-    select: { canViewMoney: true, canRecordProduction: true, canViewCollections: true, canViewSettlements: true, workTypes: true, department: { select: { id: true, name: true, isActive: true } } },
+    select: { canViewMoney: true, canRecordProduction: true, canViewCollections: true, canViewSettlements: true, workTypes: true, canViewOrderDetails: true, canRecordDelivery: true, canViewCosts: true, canViewAccounting: true, canViewPurchases: true, canViewExpenses: true, canViewInventory: true, department: { select: { id: true, name: true, isActive: true } } },
   });
   return rows.map((r) => {
     const restricted = r.workTypes.length > 0;
@@ -68,6 +76,14 @@ export async function departmentGrants(db: DbClient, actor: Actor): Promise<Depa
       canViewSettlements: r.canViewSettlements,
       includeHidden: false,
       workTypes: r.workTypes,
+      canViewOrderDetails: r.canViewOrderDetails,
+      canRecordDelivery: r.canRecordDelivery,
+      // Money-bearing views need the department money switch and an unrestricted grant, like collections.
+      canViewCosts: r.canViewCosts && r.canViewMoney && !restricted,
+      canViewAccounting: r.canViewAccounting && r.canViewMoney && !restricted,
+      canViewPurchases: r.canViewPurchases,
+      canViewExpenses: r.canViewExpenses && r.canViewMoney && !restricted,
+      canViewInventory: r.canViewInventory,
     };
   });
 }
@@ -87,7 +103,7 @@ export async function requireDepartment(
   db: DbClient,
   actor: Actor,
   departmentId: string,
-  need: "work" | "money" | "record" | "collections" | "settlements" = "work",
+  need: "work" | "money" | "record" | "collections" | "settlements" | "details" | "deliver" | "costs" | "accounting" | "purchases" | "expenses" | "inventory" = "work",
 ): Promise<DepartmentGrant> {
   if (typeof departmentId !== "string" || !UUID.test(departmentId)) throw new AppError("NOT_FOUND", "القسم مش موجود");
   const grant = (await departmentGrants(db, actor)).find((g) => g.departmentId === departmentId);
@@ -96,6 +112,8 @@ export async function requireDepartment(
   if (need === "record" && !grant.canRecordProduction) throw new AppError("FORBIDDEN", "مالكش صلاحية تسجيل إنتاج في القسم ده");
   if (need === "collections" && !grant.canViewCollections) throw new AppError("FORBIDDEN");
   if (need === "settlements" && !grant.canViewSettlements) throw new AppError("FORBIDDEN");
+  const flag = { details: grant.canViewOrderDetails, deliver: grant.canRecordDelivery, costs: grant.canViewCosts, accounting: grant.canViewAccounting, purchases: grant.canViewPurchases, expenses: grant.canViewExpenses, inventory: grant.canViewInventory } as Record<string, boolean>;
+  if (need in flag && !flag[need]) throw new AppError("FORBIDDEN");
   return grant;
 }
 

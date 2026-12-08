@@ -70,6 +70,11 @@ export default async function DepartmentOrderPage(props: PageProps<"/departments
           تسجيل إنتاج / جاهز
         </Link>
       )}
+      {department.canRecordDelivery && (order.status === "NEW" || order.status === "IN_PROGRESS") && (
+        <Link href={`${base}/orders/${order.id}/deliveries`} className={buttonVariants({ size: "lg", variant: "outline", className: "w-full" })}>
+          تسجيل تسليم
+        </Link>
+      )}
 
       <FlowCard title={`بنود ${department.name}`} icon={Layers} aside={<span className="text-sm text-graphite">{formatNumber(view.items.length)} بند</span>}>
         <ul className="space-y-3">

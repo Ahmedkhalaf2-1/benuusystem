@@ -226,7 +226,7 @@ describe.skipIf(!hasTestDatabase)("operations phase 1 (PostgreSQL)", () => {
     expect(await db.stockMovement.count({ where: { type: "OPENING", productId: roll.id } })).toBe(1);
     // A DTF member (no inventory permission) sees DTF products only — never embroidery.
     const member = await createTestUser(db, "STAFF", undefined, []);
-    await db.departmentMember.create({ data: { userId: member.id, departmentId: dep.PAPER_PRINTING!, canViewWork: true, grantedById: owner.id } });
+    await db.departmentMember.create({ data: { userId: member.id, departmentId: dep.PAPER_PRINTING!, canViewWork: true, canViewInventory: true, grantedById: owner.id } });
     const scoped = await searchInventory(db, member as Actor, {});
     expect(scoped.map((r) => r.name)).toEqual(["رول DTF"]);
     const outsider = await createTestUser(db, "STAFF", undefined, []);

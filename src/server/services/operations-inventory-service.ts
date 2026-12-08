@@ -57,7 +57,8 @@ async function activeDepartment(db: DbClient, id: string | null | undefined, fie
 /** Departments whose products a non-inventory user may see (their own grants). null = everything. */
 async function inventoryScope(db: DbClient, actor: Actor): Promise<string[] | null> {
   if (isOwner(actor) || hasPermission(actor, "inventory:view")) return null;
-  const grants = await departmentGrants(db, actor);
+  // Phase 3: only departments where the account was given «المخزن».
+  const grants = (await departmentGrants(db, actor)).filter((g) => g.canViewInventory);
   if (grants.length === 0) throw new AppError("FORBIDDEN");
   return grants.map((g) => g.departmentId);
 }

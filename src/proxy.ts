@@ -18,7 +18,8 @@ const PUBLIC_PATHS = new Set(["/login", "/api/health"]);
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
-  if (PUBLIC_PATHS.has(pathname)) return NextResponse.next();
+  // Company branding images are public (login screen, favicon, installed app icon).
+  if (PUBLIC_PATHS.has(pathname) || pathname.startsWith("/api/branding/")) return NextResponse.next();
 
   const cookieName = SESSION_COOKIE_NAMES.find((name) => request.cookies.has(name));
   const token = cookieName ? request.cookies.get(cookieName)?.value : undefined;

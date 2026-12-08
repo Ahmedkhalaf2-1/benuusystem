@@ -34,6 +34,7 @@ const SOURCE = "web:users";
 const UUID = z.uuid();
 
 export type StaffAccountSummary = {
+  jobTitle: string | null;
   id: string;
   name: string;
   email: string;
@@ -60,6 +61,7 @@ export async function listAccounts(db: DbClient, actor: Actor): Promise<StaffAcc
     select: {
       id: true,
       name: true,
+      jobTitle: true,
       email: true,
       role: true,
       isActive: true,
@@ -72,6 +74,7 @@ export async function listAccounts(db: DbClient, actor: Actor): Promise<StaffAcc
   return rows.map((u) => ({
     id: u.id,
     name: u.name,
+    jobTitle: u.jobTitle,
     email: u.email,
     role: u.role,
     isActive: u.isActive,
@@ -103,6 +106,7 @@ export async function getAccount(db: DbClient, actor: Actor, userId: string): Pr
     select: {
       id: true,
       name: true,
+      jobTitle: true,
       email: true,
       role: true,
       isActive: true,
@@ -129,6 +133,7 @@ export async function getAccount(db: DbClient, actor: Actor, userId: string): Pr
   return {
     id: u.id,
     name: u.name,
+    jobTitle: u.jobTitle,
     email: u.email,
     role: u.role,
     isActive: u.isActive,

@@ -8,15 +8,15 @@ import { cn } from "@/lib/utils";
 
 /** Desktop sidebar (≥ lg). Sits on the right because the layout is RTL. */
 /** `extraKeys`: which extra links this user may see (decided on the server). */
-export function SidebarNav({ mainKeys, extraKeys, homeHref = "/dashboard" }: { mainKeys: string[]; extraKeys: string[]; homeHref?: string }) {
+export function SidebarNav({ mainKeys, extraKeys, homeHref = "/dashboard", brandName = "Benuuprint", brandIcon = null }: { mainKeys: string[]; extraKeys: string[]; homeHref?: string; brandName?: string; brandIcon?: string | null }) {
   const main = MAIN_NAV.filter((i) => mainKeys.includes(i.key));
   const pathname = usePathname();
   return (
     <aside className="fixed inset-y-0 start-0 z-30 hidden w-64 flex-col border-e border-hairline bg-surface lg:flex">
-      <Link href={homeHref} className="flex h-16 items-center gap-2.5 px-6" aria-label="Benuuprint — الرئيسية">
-        <BrandSymbol className="size-9" priority />
-        <span dir="ltr" className="font-display text-[1.1rem] font-semibold tracking-[-0.02em] text-ink">
-          Benuuprint
+      <Link href={homeHref} className="flex h-16 items-center gap-2.5 px-6" aria-label={`${brandName} — الرئيسية`}>
+        <BrandSymbol className="size-9" priority src={brandIcon} />
+        <span dir="auto" className="truncate font-display text-[1.1rem] font-semibold tracking-[-0.02em] text-ink">
+          {brandName}
         </span>
       </Link>
       <nav aria-label="التنقل الرئيسي" className="flex-1 px-3 py-4">

@@ -9,14 +9,14 @@ import { UserAvatar } from "./user-avatar";
  * Top bar: the mark and name on phones, and the signed-in person — which opens
  * the account page («المزيد»), where sign-out lives behind a confirmation.
  */
-export function AppHeader({ user, notifications = 0 }: { user: Pick<PublicUser, "name" | "role">; notifications?: number }) {
+export function AppHeader({ user, notifications = 0, brandName = "Benuuprint", brandIcon = null, jobTitle = null, avatarUrl = null }: { user: Pick<PublicUser, "name" | "role">; notifications?: number; brandName?: string; brandIcon?: string | null; jobTitle?: string | null; avatarUrl?: string | null }) {
   return (
     <header className="pt-safe sticky top-0 z-30 border-b border-line bg-canvas">
       <div className="mx-auto flex h-16 max-w-6xl items-center gap-3 px-4 lg:px-8">
-        <Link href="/dashboard" className="flex items-center gap-2.5 rounded-xl lg:hidden" aria-label="Benuuprint — الرئيسية">
-          <BrandSymbol className="size-9" priority />
-          <span dir="ltr" className="font-display text-[1.08rem] font-semibold tracking-[-0.02em] text-ink">
-            Benuuprint
+        <Link href="/dashboard" className="flex items-center gap-2.5 rounded-xl lg:hidden" aria-label={`${brandName} — الرئيسية`}>
+          <BrandSymbol className="size-9" priority src={brandIcon} />
+          <span dir="auto" className="max-w-[10rem] truncate font-display text-[1.08rem] font-semibold tracking-[-0.02em] text-ink">
+            {brandName}
           </span>
         </Link>
         <Link
@@ -33,14 +33,19 @@ export function AppHeader({ user, notifications = 0 }: { user: Pick<PublicUser, 
           )}
         </Link>
         <Link
-          href="/more"
+          href="/account"
           aria-label={`حسابي: ${user.name}`}
           className="flex items-center gap-2.5 rounded-full py-1 ps-1 pe-1 transition-colors hover:bg-surface sm:pe-3"
         >
-          <UserAvatar name={user.name} className="size-10" />
+          {avatarUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={avatarUrl} alt="" className="size-10 rounded-full object-cover" />
+          ) : (
+            <UserAvatar name={user.name} className="size-10" />
+          )}
           <span className="hidden min-w-0 text-start leading-tight sm:block">
             <span className="block max-w-[12rem] truncate text-sm font-semibold">{user.name}</span>
-            <span className="block text-xs text-graphite">{ROLE_LABELS[user.role]}</span>
+            <span className="block text-xs text-graphite">{jobTitle ?? ROLE_LABELS[user.role]}</span>
           </span>
         </Link>
       </div>

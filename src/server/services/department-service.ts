@@ -3,7 +3,8 @@ import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import type { OrderStatus, QuantityUnit } from "@/generated/prisma/enums";
 import { assertPermission, isOwner } from "@/lib/auth/permissions";
 import type { DbClient } from "@/lib/db/prisma";
-import { dateToString, isValidDateString, todayDateString } from "@/lib/dates";
+import { dateFromString, dateToString, isValidDateString, todayDateString } from "@/lib/dates";
+import { itemLineCents } from "@/lib/orders/work-kinds";
 import { AppError } from "@/lib/errors";
 import { centsToDecimalString, toCents } from "@/lib/money";
 import { itemLabel, OPEN_ORDER_STATUSES } from "@/lib/orders/labels";
@@ -470,7 +471,8 @@ export type DepartmentOrderDetails = {
  * no item of this department.
  */
 export async function getDepartmentOrder(db: DbClient, actor: Actor, departmentId: string, orderId: string): Promise<DepartmentOrderDetails> {
-  const grant = await requireDepartment(db, actor, departmentId, "work");
+  // Phase 3: order details are their own permission (the list needs only «work»).
+  const grant = await requireDepartment(db, actor, departmentId, "details");
   if (typeof orderId !== "string" || !/^[0-9a-f-]{36}$/i.test(orderId)) throw new AppError("NOT_FOUND", "الأوردر مش موجود");
   const order = await db.order.findFirst({ where: { AND: [{ id: orderId }, departmentOrderWhere(departmentId, grant.includeHidden, grant.workTypes)] }, select: ROW_ORDER_SELECT });
   if (!order) throw new AppError("NOT_FOUND", "الأوردر مش موجود");
@@ -711,6 +713,13 @@ export type MembershipView = {
   canRecordProduction: boolean;
   canViewCollections: boolean;
   canViewSettlements: boolean;
+  canViewOrderDetails: boolean;
+  canRecordDelivery: boolean;
+  canViewCosts: boolean;
+  canViewAccounting: boolean;
+  canViewPurchases: boolean;
+  canViewExpenses: boolean;
+  canViewInventory: boolean;
   /** Department operational kind (decides which work types can be chosen). */
   departmentKind: string | null;
   workTypes: string[];
@@ -739,7 +748,7 @@ export async function getAccountDepartments(db: DbClient, actor: Actor, userId: 
   const [all, rows] = await Promise.all([
     db.department.findMany({ orderBy: [{ sortOrder: "asc" }, { name: "asc" }], select: { id: true, name: true, isActive: true, kind: true } }),
     z.uuid().safeParse(userId).success
-      ? db.departmentMember.findMany({ where: { userId }, select: { canViewWork: true, canViewMoney: true, canRecordProduction: true, canViewCollections: true, canViewSettlements: true, workTypes: true, department: { select: { id: true, name: true, isActive: true, sortOrder: true, kind: true } } } })
+      ? db.departmentMember.findMany({ where: { userId }, select: { canViewWork: true, canViewMoney: true, canRecordProduction: true, canViewCollections: true, canViewSettlements: true, workTypes: true, canViewOrderDetails: true, canRecordDelivery: true, canViewCosts: true, canViewAccounting: true, canViewPurchases: true, canViewExpenses: true, canViewInventory: true, department: { select: { id: true, name: true, isActive: true, sortOrder: true, kind: true } } } })
       : Promise.resolve([]),
   ]);
   return {
@@ -755,6 +764,13 @@ export async function getAccountDepartments(db: DbClient, actor: Actor, userId: 
         canRecordProduction: r.canRecordProduction,
         canViewCollections: r.canViewCollections,
         canViewSettlements: r.canViewSettlements,
+        canViewOrderDetails: r.canViewOrderDetails,
+        canRecordDelivery: r.canRecordDelivery,
+        canViewCosts: r.canViewCosts,
+        canViewAccounting: r.canViewAccounting,
+        canViewPurchases: r.canViewPurchases,
+        canViewExpenses: r.canViewExpenses,
+        canViewInventory: r.canViewInventory,
         departmentKind: r.department.kind,
         workTypes: r.workTypes,
       })),
@@ -771,6 +787,15 @@ const membershipSchema = z.object({
   canViewCollections: z.boolean().default(false),
   /** Own partner settlement for this department. */
   canViewSettlements: z.boolean().default(false),
+  /** Phase 3 per-department permissions (all off unless granted). */
+  // Default ON: opening the department order page was part of «work» before this switch existed.
+  canViewOrderDetails: z.boolean().default(true),
+  canRecordDelivery: z.boolean().default(false),
+  canViewCosts: z.boolean().default(false),
+  canViewAccounting: z.boolean().default(false),
+  canViewPurchases: z.boolean().default(false),
+  canViewExpenses: z.boolean().default(false),
+  canViewInventory: z.boolean().default(false),
   /** Work-type restriction (service types); empty = all the department's items. */
   workTypes: z.array(z.enum(SERVICE_TYPES)).max(SERVICE_TYPES.length).default([]),
 });
@@ -809,9 +834,16 @@ export async function setDepartmentMembership(db: PrismaClient, actor: Actor, pa
     }
     const before = await tx.departmentMember.findUnique({
       where: { departmentId_userId: { departmentId: input.departmentId, userId: input.userId } },
-      select: { canViewWork: true, canViewMoney: true, canRecordProduction: true, canViewCollections: true, canViewSettlements: true, workTypes: true },
+      select: { canViewWork: true, canViewMoney: true, canRecordProduction: true, canViewCollections: true, canViewSettlements: true, workTypes: true, canViewOrderDetails: true, canRecordDelivery: true, canViewCosts: true, canViewAccounting: true, canViewPurchases: true, canViewExpenses: true, canViewInventory: true },
     });
     const after = {
+      canViewOrderDetails: input.canViewOrderDetails,
+      canRecordDelivery: input.canRecordDelivery,
+      canViewCosts: input.canViewCosts,
+      canViewAccounting: input.canViewAccounting,
+      canViewPurchases: input.canViewPurchases,
+      canViewExpenses: input.canViewExpenses,
+      canViewInventory: input.canViewInventory,
       canViewWork: input.canViewWork,
       canViewMoney: input.canViewMoney,
       canRecordProduction: input.canRecordProduction,
@@ -855,4 +887,40 @@ export async function revokeDepartmentMembership(db: PrismaClient, actor: Actor,
     });
     return { changed: true };
   });
+}
+
+// ───────────────────────────── Phase 3: per-department money views ─────────────────────────────
+
+export type DepartmentFinanceView = {
+  costs: string | null;
+  purchases: { total: string; count: number } | null;
+  expenses: string | null;
+  accounting: { invoiced: string; directCosts: string; gross: string } | null;
+};
+
+/**
+ * The department's figures for a month, each behind ITS OWN switch on the
+ * membership (owner: all): direct costs, inventory purchases, the
+ * department's own expenses, and a simple invoiced − direct-costs line.
+ * Never another department's numbers.
+ */
+export async function getDepartmentFinanceView(db: DbClient, actor: Actor, departmentId: string, range: { from: string; to: string }): Promise<DepartmentFinanceView> {
+  const grant = await requireDepartment(db, actor, departmentId, "work");
+  const between = { gte: dateFromString(range.from), lte: dateFromString(range.to) };
+  const money = (v: { toString(): string } | null | undefined) => centsToDecimalString(toCents(v ?? 0));
+  const costsSum = async () => (await db.orderCost.aggregate({ where: { departmentId, voidedAt: null, isDraft: false, costDate: between }, _sum: { amount: true } }))._sum.amount;
+  const out: DepartmentFinanceView = { costs: null, purchases: null, expenses: null, accounting: null };
+  if (grant.canViewCosts) out.costs = money(await costsSum());
+  if (grant.canViewPurchases) {
+    const rows = await db.stockMovement.aggregate({ where: { type: "PURCHASE_RECEIPT", movementDate: between, procurement: { departmentId } }, _sum: { totalCost: true }, _count: { _all: true } });
+    out.purchases = { total: grant.canViewMoney ? money(rows._sum.totalCost) : "—", count: rows._count._all };
+  }
+  if (grant.canViewExpenses) out.expenses = money((await db.generalExpense.aggregate({ where: { departmentId, voidedAt: null, expenseDate: between }, _sum: { amount: true } }))._sum.amount);
+  if (grant.canViewAccounting) {
+    const items = await db.orderGroup.findMany({ where: { departmentId, order: { archivedAt: null, status: { not: "CANCELLED" }, receivedDate: between } }, select: { quantity: true, unitPrice: true, pricingBasis: true, billableLengthMm: true, measuredQuantity: true } });
+    const invoiced = items.reduce((s, g) => s + (itemLineCents({ quantity: g.quantity, unitPriceCents: g.unitPrice === null ? null : toCents(g.unitPrice), pricingBasis: g.pricingBasis, billableLengthMm: g.billableLengthMm, measuredQuantity: g.measuredQuantity }) ?? 0n), 0n);
+    const direct = toCents((await costsSum()) ?? 0);
+    out.accounting = { invoiced: centsToDecimalString(invoiced), directCosts: centsToDecimalString(direct), gross: centsToDecimalString(invoiced - direct) };
+  }
+  return out;
 }

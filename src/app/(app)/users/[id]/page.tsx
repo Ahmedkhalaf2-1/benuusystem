@@ -7,6 +7,8 @@ import { formatMoneyString } from "@/lib/money";
 import { getPartnerAccountSettlement } from "@/server/services/partner-settlement-service";
 import { DepartmentAccessRow } from "@/components/departments/department-admin-forms";
 import { ROLE_LABELS } from "@/lib/auth/permissions";
+import { jobTitleAction } from "@/app/(app)/account/actions";
+import { ActionForm, Inline, inputClass } from "@/components/inventory/action-form";
 import { getAccountDepartments } from "@/server/services/department-service";
 import { Flash } from "@/components/flash";
 import { UserAvatar } from "@/components/layout/user-avatar";
@@ -45,6 +47,7 @@ export default async function UserAccessPage(props: PageProps<"/users/[id]">) {
   const editable = (account.role === "STAFF" || partner) && account.id !== user.id;
   const departments = editable ? await getAccountDepartments(prisma, user, account.id) : null;
   const settlement = partner && editable ? await getPartnerAccountSettlement(prisma, user, account.id) : null;
+  const jobTitle = (await prisma.user.findUnique({ where: { id: account.id }, select: { jobTitle: true } }))?.jobTitle ?? null;
 
   return (
     <div className="mx-auto max-w-2xl space-y-4">
@@ -55,7 +58,10 @@ export default async function UserAccessPage(props: PageProps<"/users/[id]">) {
         <div className="relative flex items-center gap-3.5">
           <UserAvatar name={account.name} className="size-14 text-lg" />
           <div className="min-w-0">
-            <h1 className="truncate font-display text-xl font-semibold">{account.name}</h1>
+            <h1 className="truncate font-display text-xl font-semibold">
+              {account.name}
+              {jobTitle && <span className="font-normal text-on-panel-muted"> — {jobTitle}</span>}
+            </h1>
             <p dir="ltr" className="truncate text-end text-sm text-on-panel-muted">
               {account.email}
             </p>
@@ -69,6 +75,15 @@ export default async function UserAccessPage(props: PageProps<"/users/[id]">) {
             {account.lastLoginAt && <p className="mt-1 text-xs text-on-panel-muted">آخر دخول {formatDateTimeAr(account.lastLoginAt)}</p>}
           </div>
         </div>
+      </section>
+
+      <section className="rounded-2xl border border-line bg-surface p-4" data-testid="job-title">
+        <ActionForm action={jobTitleAction} submitLabel="حفظ المسمى" successText="اتحفظ ✓">
+          <input type="hidden" name="userId" value={account.id} />
+          <Inline label="المسمى الوظيفي" hint="للعرض بس — مش بيغيّر أي صلاحية.">
+            <input name="jobTitle" defaultValue={jobTitle ?? ""} maxLength={80} placeholder="مثال: مدير الإنتاج" className={inputClass} />
+          </Inline>
+        </ActionForm>
       </section>
 
       {!editable ? (

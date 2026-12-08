@@ -23,10 +23,18 @@ export type WorkerFormInitial = {
   targetUnit: WorkUnit | null;
   isActive: boolean;
   notes: string | null;
+  departmentId?: string | null;
+  hourlyRate?: string | null;
+  shiftStart?: string | null;
+  shiftEnd?: string | null;
 };
 
 /** "عامل جديد" / edit worker. Only name, job and daily wage are required. */
-export function WorkerForm({ worker }: { worker?: WorkerFormInitial }) {
+export function WorkerForm({ worker, departments = [] }: { worker?: WorkerFormInitial; departments?: { id: string; name: string }[] }) {
+  const [departmentId, setDepartmentId] = useState(worker?.departmentId ?? "");
+  const [hourlyRate, setHourlyRate] = useState(worker?.hourlyRate ? worker.hourlyRate.replace(/\.00$/, "") : "");
+  const [shiftStart, setShiftStart] = useState(worker?.shiftStart ?? "");
+  const [shiftEnd, setShiftEnd] = useState(worker?.shiftEnd ?? "");
   const [name, setName] = useState(worker?.name ?? "");
   const [phone, setPhone] = useState(worker?.phone ?? "");
   const [job, setJob] = useState<WorkerJob | "">(worker?.job ?? "");
@@ -53,6 +61,10 @@ export function WorkerForm({ worker }: { worker?: WorkerFormInitial }) {
       targetUnit: (targetUnit || undefined) as WorkUnit | undefined,
       isActive,
       notes,
+      departmentId,
+      hourlyRate,
+      shiftStart,
+      shiftEnd,
     };
     const check = workerInputSchema.safeParse(values);
     if (!check.success) {
@@ -95,6 +107,27 @@ export function WorkerForm({ worker }: { worker?: WorkerFormInitial }) {
       <Field label="اليومية" htmlFor="dailyWage" error={errors.dailyWage} hint={worker ? "تغيير اليومية بيأثر على الأيام الجاية بس، مش اللي فاتت." : undefined}>
         <MoneyField id="dailyWage" value={dailyWage} onChange={setDailyWage} invalid={!!errors.dailyWage} placeholder="مثال: 300" />
       </Field>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="القسم" htmlFor="departmentId" optional>
+          <select id="departmentId" value={departmentId} onChange={(e) => setDepartmentId(e.target.value)} className="h-12 w-full rounded-xl border border-input bg-surface px-3">
+            <option value="">—</option>
+            {departments.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="أجر الساعة" htmlFor="hourlyRate" optional error={errors.hourlyRate} hint="لو اتكتب: المرتب بالساعات الفعلية (لحد الوردية). فاضي = اليومية.">
+          <MoneyField id="hourlyRate" value={hourlyRate} onChange={setHourlyRate} invalid={!!errors.hourlyRate} placeholder="مثال: 40" />
+        </Field>
+        <Field label="بداية الوردية" htmlFor="shiftStart" optional error={errors.shiftStart}>
+          <Input id="shiftStart" type="time" value={shiftStart} onChange={(e) => setShiftStart(e.target.value)} />
+        </Field>
+        <Field label="نهاية الوردية" htmlFor="shiftEnd" optional error={errors.shiftEnd}>
+          <Input id="shiftEnd" type="time" value={shiftEnd} onChange={(e) => setShiftEnd(e.target.value)} />
+        </Field>
+      </div>
       <div className="grid grid-cols-[1fr_auto] gap-3">
         <Field label="المستهدف في اليوم" htmlFor="dailyTarget" optional error={errors.dailyTarget} hint="لقياس الإنتاجية بس، مش بيأثر على اليومية">
           <Input id="dailyTarget" inputMode="numeric" value={dailyTarget} onChange={(e) => setDailyTarget(e.target.value)} placeholder="مثال: 300" aria-invalid={errors.dailyTarget ? true : undefined} />

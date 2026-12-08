@@ -30,7 +30,7 @@ const keyOf = (g: string, p?: string, s?: string) => [g, p ?? "", s ?? ""].join(
  * placement or size gets its own quantity. The server re-checks every number
  * in one transaction (caps, stock, gates) and refuses duplicates.
  */
-export function BatchForm({ kind, orderId, unit, groups, today }: { kind: Kind; orderId: string; unit: QuantityUnit; groups: GroupProgress[]; today: string }) {
+export function BatchForm({ kind, orderId, unit, groups, today, departmentId }: { kind: Kind; orderId: string; unit: QuantityUnit; groups: GroupProgress[]; today: string; departmentId?: string }) {
   const router = useRouter();
   const [requestId, setRequestId] = useState(newRequestId);
   const [mode, setMode] = useState<Mode | "">("");
@@ -115,7 +115,7 @@ export function BatchForm({ kind, orderId, unit, groups, today }: { kind: Kind; 
       const result =
         kind === "production"
           ? await recordProductionBatchAction({ orderId, idempotencyKey: requestId, mode, date, notes, lines: payloadLines })
-          : await recordDeliveryBatchAction({ orderId, idempotencyKey: requestId, mode, deliveredAt: date, notes, lines: payloadLines, handovers });
+          : await recordDeliveryBatchAction({ orderId, idempotencyKey: requestId, mode, deliveredAt: date, notes, lines: payloadLines, handovers }, departmentId);
       if (!result.ok) {
         const first = Object.values(result.fieldErrors ?? {})[0]?.[0];
         setMessage(first ?? result.message);
@@ -127,7 +127,7 @@ export function BatchForm({ kind, orderId, unit, groups, today }: { kind: Kind; 
         router.refresh();
         return;
       }
-      router.push(`/orders/${orderId}?saved=${kind === "production" ? "ready" : "delivered"}#production`);
+      router.push(departmentId ? `/departments/${departmentId}/orders/${orderId}` : `/orders/${orderId}?saved=${kind === "production" ? "ready" : "delivered"}#production`);
     });
   }
 

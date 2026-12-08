@@ -306,11 +306,11 @@ export type DepartmentWriteScope = { departmentId: string };
 
 type WriteCtx = { unit: QuantityUnit; groups: GroupProgress[]; auditMeta?: Record<string, unknown> };
 
-async function openOrderForWrite(tx: DbTransaction, actor: Actor, orderId: string, scope?: DepartmentWriteScope): Promise<WriteCtx> {
+async function openOrderForWrite(tx: DbTransaction, actor: Actor, orderId: string, scope?: DepartmentWriteScope, need: "record" | "deliver" = "record"): Promise<WriteCtx> {
   if (scope) {
     // Re-checked under the order lock, so a revoked membership can't race a write.
     if (!(await lockOrder(tx, orderId))) throw new AppError("NOT_FOUND", "الأوردر مش موجود");
-    const grant = await requireDepartment(tx, actor, scope.departmentId, "record");
+    const grant = await requireDepartment(tx, actor, scope.departmentId, need);
     const order = await tx.order.findFirst({
       where: { id: orderId, archivedAt: null, ...(grant.includeHidden ? {} : { hiddenFromDepartments: false }), groups: { some: grantItemFilter(scope.departmentId, grant.workTypes) } },
       select: { status: true, unit: true },
@@ -1115,8 +1115,10 @@ export async function recordProductionBatch(db: PrismaClient, actor: Actor, payl
  * Each row is capped by ready − delivered (so never above ordered or produced),
  * stock products leave the warehouse once, and the status is refreshed.
  */
-export async function recordDeliveryBatch(db: PrismaClient, actor: Actor, payload: unknown): Promise<BatchResult> {
-  assertPermission(actor, "deliveries:record");
+export async function recordDeliveryBatch(db: PrismaClient, actor: Actor, payload: unknown, scope?: DepartmentWriteScope): Promise<BatchResult> {
+  // From a department view: the department's «تسجيل تسليم» switch, its items only.
+  if (scope) await requireDepartment(db, actor, scope.departmentId, "deliver");
+  else assertPermission(actor, "deliveries:record");
   const parsed = deliveryBatchSchema.safeParse(payload);
   if (!parsed.success) invalid(parsed.error);
   const input = parsed.data;
@@ -1127,7 +1129,7 @@ export async function recordDeliveryBatch(db: PrismaClient, actor: Actor, payloa
   if (prior) return prior;
   try {
     return await db.$transaction(async (tx) => {
-      const ctx = await openOrderForWrite(tx, actor, input.orderId);
+      const ctx = await openOrderForWrite(tx, actor, input.orderId, scope, "deliver");
       if ((await tx.delivery.findUnique({ where: { idempotencyKey: firstKey }, select: { id: true } })) || (await tx.placementHandover.findUnique({ where: { idempotencyKey: firstKey }, select: { id: true } }))) return { created: false, rows: 0, skipped: [] };
       await assertPeriodOpen(tx, input.deliveredAt, "التسليم");
       await assertOrderPeriodOpen(tx, input.orderId);

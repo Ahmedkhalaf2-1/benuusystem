@@ -43,6 +43,7 @@ export default async function UsersPage() {
                   <div className="min-w-0 flex-1">
                     <p className="flex items-center gap-2 truncate font-semibold">
                       {a.name}
+                      {a.jobTitle && <span className="font-normal text-graphite">— {a.jobTitle}</span>}
                       {!a.isActive && <span className="rounded-full bg-danger-soft px-2 py-0.5 text-[0.68rem] font-semibold text-danger-ink">موقوف</span>}
                     </p>
                     <p dir="ltr" className="truncate text-end text-xs text-graphite">

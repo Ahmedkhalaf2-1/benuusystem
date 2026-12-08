@@ -3,19 +3,21 @@ import { redirect } from "next/navigation";
 import { BrandLogo } from "@/components/brand/brand-mark";
 import { getCurrentUser } from "@/lib/auth/current-user";
 import { LoginForm } from "./login-form";
+import { brandingAssetUrl, getBranding } from "@/server/services/branding-service";
 
 export const metadata: Metadata = { title: "تسجيل الدخول" };
 
 export default async function LoginPage() {
   if (await getCurrentUser()) redirect("/dashboard");
+  const branding = await getBranding();
 
   return (
     <main className="pt-safe pb-safe flex min-h-dvh flex-col">
       {/* Brand stage */}
       <section className="stage relative overflow-hidden px-6 pt-12 pb-24 text-center">
         <div className="relative flex flex-col items-center">
-          <h1 className="sr-only">Benuuprint</h1>
-          <BrandLogo className="w-44" priority />
+          <h1 className="sr-only">{branding.systemName}</h1>
+          <BrandLogo className="w-44" priority src={brandingAssetUrl(branding, "logo")} alt={branding.companyName} />
           <p className="mt-4 max-w-[28ch] text-sm leading-relaxed text-on-panel-muted">الأوردرات والإنتاج والحسابات بتاعة المطبعة، في مكان واحد.</p>
         </div>
       </section>

@@ -73,6 +73,13 @@ export async function setMembershipAction(_prev: ActionResult | null, formData: 
       canRecordProduction: formData.get("canRecordProduction") === "on",
       canViewCollections: formData.get("canViewCollections") === "on",
       canViewSettlements: formData.get("canViewSettlements") === "on",
+      canViewOrderDetails: formData.get("canViewOrderDetails") === "on",
+      canRecordDelivery: formData.get("canRecordDelivery") === "on",
+      canViewCosts: formData.get("canViewCosts") === "on",
+      canViewAccounting: formData.get("canViewAccounting") === "on",
+      canViewPurchases: formData.get("canViewPurchases") === "on",
+      canViewExpenses: formData.get("canViewExpenses") === "on",
+      canViewInventory: formData.get("canViewInventory") === "on",
       workTypes: formData.getAll("workTypes").map(String),
     }),
   );

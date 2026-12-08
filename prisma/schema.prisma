@@ -43,6 +43,10 @@ model User {
   /// where the grants came from — authorization never reads it (see
   /// src/lib/auth/role-templates.ts).
   roleTemplate       String?  @map("role_template") @db.VarChar(30)
+  /// Phase 3: job title («المسمى الوظيفي») — display only, never a permission.
+  jobTitle           String?  @map("job_title") @db.VarChar(80)
+  /// Phase 3: personal profile picture (storage key in the permanent upload dir).
+  avatarKey          String?  @map("avatar_key") @db.VarChar(200)
   createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -90,6 +94,10 @@ model User {
   costRevisions              OrderCostRevision[]      @relation("CostRevisionBy")
   workKindSettings           WorkKindSetting[]        @relation("WorkKindSettingBy")
   presetsCreated             ProductPreset[]          @relation("PresetCreatedBy")
+  workerProfile              Worker?                  @relation("WorkerAccount")
+  attendanceRecorded         AttendanceRecord[]       @relation("AttendanceRecordedBy")
+  payrollApproved            PayrollRun[]             @relation("PayrollApprovedBy")
+  payrollAdjustments         PayrollAdjustment[]      @relation("PayrollAdjustmentBy")
   itemCostsClosed            OrderGroup[]             @relation("ItemCostClosedBy")
   excessRecorded             ProductionExcess[]       @relation("ExcessRecordedBy")
   countLinesApproved         InventoryCountLine[]     @relation("InventoryCountLineApprovedBy")
@@ -483,6 +491,7 @@ model Department {
   products           ProductPreset[]
   procurements       Procurement[]
   equipment          EquipmentUnit[]
+  workers            Worker[]
 
   @@map("departments")
 }
@@ -494,6 +503,14 @@ model DepartmentMember {
   userId              String   @map("user_id") @db.Uuid
   /// See the department's items, production and dashboard.
   canViewWork         Boolean  @default(true) @map("can_view_work")
+  /// Phase 3: independent per-department permissions (all off by default — nothing implied).
+  canViewOrderDetails Boolean  @default(false) @map("can_view_order_details")
+  canRecordDelivery   Boolean  @default(false) @map("can_record_delivery")
+  canViewCosts        Boolean  @default(false) @map("can_view_costs")
+  canViewAccounting   Boolean  @default(false) @map("can_view_accounting")
+  canViewPurchases    Boolean  @default(false) @map("can_view_purchases")
+  canViewExpenses     Boolean  @default(false) @map("can_view_expenses")
+  canViewInventory    Boolean  @default(false) @map("can_view_inventory")
   /// See the value of the department's items (never customer payments).
   canViewMoney        Boolean  @default(false) @map("can_view_money")
   /// Record production steps / «جاهز» on the department's items.
@@ -853,10 +870,21 @@ model Worker {
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  createdBy User              @relation("WorkerCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
-  workdays  WorkerWorkday[]
-  workLogs  WorkerWorkLog[]
-  payments  OutgoingPayment[]
+  createdBy          User                @relation("WorkerCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  workdays           WorkerWorkday[]
+  /// Phase 3: the worker's own login (a STAFF account), department, hourly pay and shift.
+  userId             String?             @unique @map("user_id") @db.Uuid
+  departmentId       String?             @map("department_id") @db.Uuid
+  hourlyRate         Decimal?            @map("hourly_rate") @db.Decimal(12, 2)
+  shiftStart         String?             @map("shift_start") @db.VarChar(5)
+  shiftEnd           String?             @map("shift_end") @db.VarChar(5)
+  user               User?               @relation("WorkerAccount", fields: [userId], references: [id], onDelete: Restrict)
+  department         Department?         @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  attendance         AttendanceRecord[]
+  payrollRuns        PayrollRun[]
+  payrollAdjustments PayrollAdjustment[]
+  workLogs           WorkerWorkLog[]
+  payments           OutgoingPayment[]
 
   @@index([isActive, name])
   @@map("workers")
@@ -2302,4 +2330,81 @@ model ProductionExcess {
 
   @@index([orderId])
   @@map("production_excess")
+}
+
+/// Phase 3: one attendance day of a worker (Africa/Cairo date). Check-out
+/// creates the worker's workday (wage) — the single source of labour cost.
+model AttendanceRecord {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  workerId         String    @map("worker_id") @db.Uuid
+  workDate         DateTime  @map("work_date") @db.Date
+  /// PRESENT | ABSENT
+  status           String    @default("PRESENT") @db.VarChar(20)
+  checkInAt        DateTime? @map("check_in_at") @db.Timestamptz(3)
+  checkOutAt       DateTime? @map("check_out_at") @db.Timestamptz(3)
+  scheduledMinutes Int?      @map("scheduled_minutes")
+  workedMinutes    Int?      @map("worked_minutes")
+  lateMinutes      Int       @default(0) @map("late_minutes")
+  workdayId        String?   @unique @map("workday_id") @db.Uuid
+  notes            String?   @db.VarChar(500)
+  version          Int       @default(0)
+  recordedById     String    @map("recorded_by_id") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  worker     Worker @relation(fields: [workerId], references: [id], onDelete: Restrict)
+  recordedBy User   @relation("AttendanceRecordedBy", fields: [recordedById], references: [id], onDelete: Restrict)
+
+  @@unique([workerId, workDate])
+  @@index([workDate])
+  @@map("attendance_records")
+}
+
+/// Phase 3: monthly payroll per worker — calculated vs approved (snapshot).
+/// Paid money stays in outgoing_payments (wages / advances).
+model PayrollRun {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  workerId     String   @map("worker_id") @db.Uuid
+  month        String   @db.VarChar(7)
+  earned       Decimal  @db.Decimal(12, 2)
+  adjustments  Decimal  @db.Decimal(12, 2)
+  advances     Decimal  @db.Decimal(12, 2)
+  approvedNet  Decimal  @map("approved_net") @db.Decimal(12, 2)
+  approvedAt   DateTime @default(now()) @map("approved_at") @db.Timestamptz(3)
+  approvedById String   @map("approved_by_id") @db.Uuid
+  notes        String?  @db.VarChar(500)
+
+  worker     Worker @relation(fields: [workerId], references: [id], onDelete: Restrict)
+  approvedBy User   @relation("PayrollApprovedBy", fields: [approvedById], references: [id], onDelete: Restrict)
+
+  @@unique([workerId, month])
+  @@map("payroll_runs")
+}
+
+/// Phase 3: audited payroll deduction (negative) or addition (positive) for a month.
+model PayrollAdjustment {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  workerId       String    @map("worker_id") @db.Uuid
+  month          String    @db.VarChar(7)
+  amount         Decimal   @db.Decimal(12, 2)
+  reason         String    @db.VarChar(300)
+  idempotencyKey String    @unique @map("idempotency_key") @db.Uuid
+  recordedById   String    @map("recorded_by_id") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  voidedAt       DateTime? @map("voided_at") @db.Timestamptz(3)
+
+  worker     Worker @relation(fields: [workerId], references: [id], onDelete: Restrict)
+  recordedBy User   @relation("PayrollAdjustmentBy", fields: [recordedById], references: [id], onDelete: Restrict)
+
+  @@index([workerId, month])
+  @@map("payroll_adjustments")
+}
+
+/// Phase 3: system settings (branding …) — key/value, survives restarts and deploys.
+model SystemSetting {
+  key       String   @id @db.VarChar(60)
+  value     Json
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("system_settings")
 }

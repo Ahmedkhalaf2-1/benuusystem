@@ -91,9 +91,9 @@ export async function recordProductionBatchAction(payload: ProductionBatchPayloa
 }
 
 /** «تسجيل تسليم» for the whole order (full or partial). */
-export async function recordDeliveryBatchAction(payload: DeliveryBatchPayload): Promise<BatchActionResult> {
+export async function recordDeliveryBatchAction(payload: DeliveryBatchPayload, departmentId?: string): Promise<BatchActionResult> {
   const user = await requireUser();
-  return batch(() => recordDeliveryBatch(prisma, user, payload));
+  return batch(() => recordDeliveryBatch(prisma, user, payload, departmentId ? { departmentId } : undefined));
 }
 
 /** «إنتاج زيادة»: audited overproduction beyond the ordered quantity (production:correct). */

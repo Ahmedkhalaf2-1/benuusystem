@@ -48,8 +48,16 @@ export const workerInputSchema = z
     targetUnit: unitSchema.optional(),
     isActive: z.boolean().default(true),
     notes: optionalText(1000),
+    // Phase 3: department, optional hourly pay and the daily shift (Cairo time).
+    departmentId: z.uuid().optional().nullable().or(z.literal("").transform(() => null)),
+    hourlyRate: moneySchema({ required: "" }).optional().or(z.literal("").transform(() => undefined)),
+    shiftStart: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "اكتب وقت بداية الوردية").optional().or(z.literal("").transform(() => undefined)),
+    shiftEnd: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "اكتب وقت نهاية الوردية").optional().or(z.literal("").transform(() => undefined)),
   })
   .superRefine((d, ctx) => {
+    if ((d.shiftStart === undefined) !== (d.shiftEnd === undefined)) {
+      ctx.addIssue({ code: "custom", path: ["shiftEnd"], message: "اكتب بداية ونهاية الوردية مع بعض" });
+    }
     if (d.dailyTarget !== undefined && !d.targetUnit) {
       ctx.addIssue({ code: "custom", path: ["targetUnit"], message: "اختار وحدة المستهدف" });
     }

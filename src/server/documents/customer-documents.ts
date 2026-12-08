@@ -1,3 +1,4 @@
+import { documentBrand } from "@/server/services/branding-service";
 import "server-only";
 import type { PaymentMethod } from "@/generated/prisma/enums";
 import { formatDateAr } from "@/lib/dates";
@@ -17,7 +18,7 @@ import { C, PdfDoc } from "./pdf/document";
  * in the app. These are commercial documents, not tax invoices.
  */
 
-const NOT_TAX = "مستند تجاري من سجلات Benuuprint — ليس فاتورة ضريبية.";
+const notTax = (name: string) => `مستند تجاري من سجلات ${name} — ليس فاتورة ضريبية.`;
 
 function periodLabel(p: Period): string {
   if (p.from && p.to) return `من ${formatDateAr(p.from)} لحد ${formatDateAr(p.to)}`;
@@ -50,9 +51,10 @@ function paymentKind(isAdvance: boolean, amount: bigint, method: string): string
 }
 
 export async function renderOrderInvoice(data: InvoiceData): Promise<Buffer> {
+  const brand = await documentBrand();
   const { order, customer, balance: b } = data;
-  const pdf = new PdfDoc({ title: `فاتورة أوردر ${num(order.number)}`, runningTitle: `فاتورة أوردر ${num(order.number)} — ${customer.name}`, generatedAt: data.generatedAt });
-  pdf.header("فاتورة أوردر", NOT_TAX, `أوردر ${num(order.number)}`);
+  const pdf = new PdfDoc({ title: `فاتورة أوردر ${num(order.number)}`, runningTitle: `فاتورة أوردر ${num(order.number)} — ${customer.name}`, generatedAt: data.generatedAt, brand });
+  pdf.header("فاتورة أوردر", notTax(brand.name), `أوردر ${num(order.number)}`);
 
   if (b.cancelled) pdf.callout("الأوردر ده ملغي — المبلغ المتفق عليه مش مستحق على العميل.", "danger");
 
@@ -228,9 +230,10 @@ function renderDeliveries(pdf: PdfDoc, data: InvoiceData) {
 type Summary = NonNullable<Awaited<ReturnType<typeof getCustomerOrdersSummary>>>;
 
 export async function renderOrdersSummary(data: Summary): Promise<Buffer> {
+  const brand = await documentBrand();
   const { customer, totals: t } = data;
-  const pdf = new PdfDoc({ title: `ملخص أوردرات ${customer.name}`, runningTitle: `ملخص أوردرات — ${customer.name}`, generatedAt: data.generatedAt });
-  pdf.header("ملخص أوردرات العميل", NOT_TAX, customer.name);
+  const pdf = new PdfDoc({ title: `ملخص أوردرات ${customer.name}`, runningTitle: `ملخص أوردرات — ${customer.name}`, generatedAt: data.generatedAt, brand });
+  pdf.header("ملخص أوردرات العميل", notTax(brand.name), customer.name);
 
   pdf.keyValues([
     ["العميل", customer.name],
@@ -293,9 +296,10 @@ export async function renderOrdersSummary(data: Summary): Promise<Buffer> {
 type StatementData = NonNullable<Awaited<ReturnType<typeof getCustomerStatement>>>;
 
 export async function renderStatement(data: StatementData): Promise<Buffer> {
+  const brand = await documentBrand();
   const { customer, statement: s } = data;
-  const pdf = new PdfDoc({ title: `كشف حساب ${customer.name}`, runningTitle: `كشف حساب — ${customer.name}`, generatedAt: data.generatedAt });
-  pdf.header("كشف حساب عميل", NOT_TAX, customer.name);
+  const pdf = new PdfDoc({ title: `كشف حساب ${customer.name}`, runningTitle: `كشف حساب — ${customer.name}`, generatedAt: data.generatedAt, brand });
+  pdf.header("كشف حساب عميل", notTax(brand.name), customer.name);
 
   pdf.keyValues([
     ["العميل", customer.name],

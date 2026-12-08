@@ -6,7 +6,10 @@ import { EmptyState, FlowCard } from "@/components/ds/primitives";
 import { requireUser } from "@/lib/auth/current-user";
 import { isOwner } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
-import { getDepartmentDashboard } from "@/server/services/department-service";
+import { getDepartmentDashboard, getDepartmentFinanceView } from "@/server/services/department-service";
+import { MonthPicker } from "@/components/period/month-picker";
+import { currentMonthKey, previousMonthKey, resolveMonth } from "@/lib/period/month";
+import { formatMoneyString } from "@/lib/money";
 import { orNotFound } from "../load";
 
 export const metadata: Metadata = { title: "شغل القسم" };
@@ -15,7 +18,17 @@ export const metadata: Metadata = { title: "شغل القسم" };
 export default async function DepartmentDashboardPage(props: PageProps<"/departments/[id]">) {
   const user = await requireUser();
   const { id } = await props.params;
+  const sp = await props.searchParams;
   const dash = await orNotFound(() => getDepartmentDashboard(prisma, user, id));
+  // Phase 3: the department's month figures, each behind its own membership switch.
+  const month = resolveMonth(typeof sp.month === "string" ? sp.month : null);
+  const fin = await getDepartmentFinanceView(prisma, user, dash.department.id, month);
+  const figures = [
+    fin.costs !== null && { label: "تكاليف القسم المباشرة", value: fin.costs },
+    fin.purchases !== null && { label: `مشتريات القسم (${fin.purchases.count})`, value: fin.purchases.total },
+    fin.expenses !== null && { label: "مصاريف القسم", value: fin.expenses },
+    fin.accounting !== null && { label: "مفوتر − تكاليف مباشرة", value: fin.accounting.gross },
+  ].filter(Boolean) as { label: string; value: string }[];
   const base = `/departments/${dash.department.id}`;
   const owner = isOwner(user);
 
@@ -28,6 +41,19 @@ export default async function DepartmentDashboardPage(props: PageProps<"/departm
         </Link>
       )}
       <DepartmentStatsPanel name={dash.department.name} stats={dash.stats} eyebrow={dash.department.isActive ? "شغل القسم" : "قسم متوقف"} />
+      {figures.length > 0 && (
+        <section className="space-y-2" data-testid="department-finance">
+          <MonthPicker value={month.key} current={currentMonthKey()} previous={previousMonthKey()} />
+          <dl className="grid grid-cols-2 gap-2 md:grid-cols-4">
+            {figures.map((f) => (
+              <div key={f.label} className="rounded-2xl border border-line bg-surface p-3">
+                <dt className="text-xs text-graphite">{f.label}</dt>
+                <dd className="tabular font-display text-lg font-semibold">{f.value === "—" ? "—" : formatMoneyString(f.value)}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )}
 
       <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start lg:gap-6">
         <div className="min-w-0 space-y-6">

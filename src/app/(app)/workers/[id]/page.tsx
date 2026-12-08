@@ -18,6 +18,8 @@ import { PAYMENT_METHOD_LABELS } from "@/lib/orders/labels";
 import { cn } from "@/lib/utils";
 import { jobLabel, WORK_TYPE_LABELS, WORK_UNIT_LABELS, WORKER_PAYMENT_TYPE_LABELS } from "@/lib/workers/labels";
 import { getWorkerDetails } from "@/server/services/labor-service";
+import { workerAccountAction } from "@/app/(app)/account/actions";
+import { ActionForm, Inline, inputClass } from "@/components/inventory/action-form";
 
 export const metadata: Metadata = { title: "العامل" };
 
@@ -50,6 +52,8 @@ export default async function WorkerPage(props: PageProps<"/workers/[id]">) {
   const canPay = hasPermission(user, "workers:pay");
   const canCorrect = hasPermission(user, "workers:correct");
   const canVoidPayment = hasPermission(user, "finance:void");
+  const canManageAccounts = hasPermission(user, "users:manage");
+  const account = await prisma.worker.findUnique({ where: { id: w.id }, select: { user: { select: { id: true, email: true, isActive: true } } } });
   const targetText = w.dailyTarget && w.targetUnit ? `${formatNumber(w.dailyTarget)} ${WORK_UNIT_LABELS[w.targetUnit]}` : null;
 
   const actions = [
@@ -134,6 +138,25 @@ export default async function WorkerPage(props: PageProps<"/workers/[id]">) {
     <div className="mx-auto max-w-2xl space-y-4">
       <Flash message={typeof saved === "string" ? FLASH[saved] : undefined} />
       <BackLink href="/workers" label="العمال" />
+      {(account || canManageAccounts) && (
+        <section className="rounded-2xl border border-line bg-surface p-4" data-testid="worker-account">
+          <h2 className="font-display font-semibold">حساب دخول العامل</h2>
+          {account?.user ? (
+            <p className="text-sm text-graphite">
+              مربوط بحساب <b dir="ltr" className="text-ink">{account.user.email}</b> {account.user.isActive ? "— بيسجّل حضوره وانصرافه بنفسه" : "— الحساب موقوف"}.{" "}
+              <a href={`/users/${account.user.id}`} className="font-semibold text-violet">الصلاحيات</a>
+            </p>
+          ) : canManageAccounts ? (
+            <ActionForm action={workerAccountAction} submitLabel="إنشاء حساب دخول" successText="اتعمل الحساب ✓">
+              <input type="hidden" name="workerId" value={w.id} />
+              <Inline label="الإيميل"><input name="email" type="email" required className={inputClass} dir="ltr" /></Inline>
+              <Inline label="كلمة السر (8 حروف على الأقل)"><input name="password" type="password" required minLength={8} className={inputClass} dir="ltr" /></Inline>
+              <Inline label="كلمة السر بتاعتك (تأكيد المدير)"><input name="ownerPassword" type="password" required className={inputClass} dir="ltr" /></Inline>
+              <p className="text-xs text-graphite">الحساب بيبدأ من غير صلاحيات: العامل يقدر يسجّل حضوره وانصرافه بس. أي صلاحية تانية من «المستخدمين».</p>
+            </ActionForm>
+          ) : null}
+        </section>
+      )}
       <section className="relative overflow-hidden rounded-2xl bg-panel p-5 text-on-panel">
         <div className="flex items-start gap-3.5">
           <span className="flex size-14 shrink-0 items-center justify-center rounded-full bg-panel-2 font-display text-xl font-semibold ring-2 ring-panel-line">{w.name.trim().charAt(0)}</span>

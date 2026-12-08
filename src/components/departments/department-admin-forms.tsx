@@ -61,7 +61,8 @@ export function DepartmentSettingsForm({ id, name, isActive }: { id: string; nam
   );
 }
 
-type Membership = { canViewWork: boolean; canViewMoney: boolean; canRecordProduction: boolean; canViewCollections: boolean; canViewSettlements: boolean; workTypes?: string[] } | null;
+type Flag = (typeof MEMBERSHIP_FLAGS)[number]["key"];
+type Membership = (Record<Flag, boolean> & { workTypes?: string[] }) | null;
 
 /**
  * Owner: one account's access to one department — three independent
@@ -72,7 +73,7 @@ export function DepartmentAccessRow({ userId, departmentId, name, active, member
   const services = isDepartmentKind(kind) ? servicesOf(kind) : SERVICE_TYPES.map((t) => SERVICE_CONFIG[t]);
   const [state, action, pending] = useActionState(setMembershipAction, null);
   const [revokeState, revoke, revoking] = useActionState(revokeMembershipAction, null);
-  const values = membership ?? { canViewWork: true, canViewMoney: false, canRecordProduction: false, canViewCollections: false, canViewSettlements: false };
+  const values: Record<Flag, boolean> = membership ?? (Object.fromEntries(MEMBERSHIP_FLAGS.map((f) => [f.key, f.key === "canViewWork"])) as Record<Flag, boolean>);
   return (
     <li className="rounded-2xl bg-well p-3.5" data-testid="department-access-row">
       <div className="mb-2 flex items-center justify-between gap-2">

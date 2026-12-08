@@ -17,7 +17,7 @@ export default async function EditWorkerPage(props: PageProps<"/workers/[id]/edi
   return (
     <div className="mx-auto max-w-lg">
       <FlowHeader icon={Pencil} hue="rose" title={`تعديل: ${worker.name}`} backHref={`/workers/${worker.id}`} backLabel="رجوع" />
-      <WorkerForm worker={worker} />
+      <WorkerForm worker={worker} departments={await prisma.department.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } })} />
     </div>
   );
 }

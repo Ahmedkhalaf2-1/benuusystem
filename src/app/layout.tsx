@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { brandingAssetUrl, getBranding } from "@/server/services/branding-service";
 import { IBM_Plex_Sans_Arabic, Readex_Pro } from "next/font/google";
 import "./globals.css";
 import { themeInitScript } from "@/lib/theme";
@@ -19,7 +20,22 @@ const arabicFont = IBM_Plex_Sans_Arabic({
   display: "swap",
 });
 
-export const metadata: Metadata = {
+/** Browser title, app name and favicon follow the owner's saved branding (no rebuild needed). */
+export async function generateMetadata(): Promise<Metadata> {
+  const b = await getBranding();
+  const favicon = brandingAssetUrl(b, "favicon");
+  const icon = brandingAssetUrl(b, "icon");
+  return {
+    ...metadata,
+    title: { default: b.companyName, template: `%s | ${b.companyName}` },
+    description: `نظام إدارة ${b.companyName}`,
+    applicationName: b.systemName,
+    appleWebApp: { capable: true, title: b.companyName, statusBarStyle: "default" },
+    ...(favicon || icon ? { icons: { icon: favicon ?? icon!, apple: icon ?? favicon! } } : {}),
+  };
+}
+
+const metadata: Metadata = {
   title: {
     default: "Benuuprint",
     template: "%s | Benuuprint",

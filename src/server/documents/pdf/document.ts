@@ -67,8 +67,14 @@ export class PdfDoc {
   private readonly generatedAt: Date;
   private readonly runningTitle: string;
 
-  constructor(opts: { title: string; runningTitle: string; generatedAt: Date }) {
+  /** Company identity printed on NEW documents (owner branding; default Benuuprint). */
+  private brandName: string;
+  private brandLogo: Buffer | null;
+
+  constructor(opts: { title: string; runningTitle: string; generatedAt: Date; brand?: { name: string; logo: Buffer | null } }) {
     const a = loadAssets();
+    this.brandName = opts.brand?.name ?? "Benuuprint";
+    this.brandLogo = opts.brand?.logo ?? null;
     this.generatedAt = opts.generatedAt;
     this.runningTitle = opts.runningTitle;
     this.doc = new PDFDocument({
@@ -78,7 +84,7 @@ export class PdfDoc {
       autoFirstPage: true,
       lang: "ar",
       displayTitle: true,
-      info: { Title: opts.title, Author: "Benuuprint", Creator: "Benuuprint ERP", Producer: "Benuuprint ERP" },
+      info: { Title: opts.title, Author: opts.brand?.name ?? "Benuuprint", Creator: "Benuuprint ERP", Producer: "Benuuprint ERP" },
     });
     this.doc.registerFont("regular", a.regular);
     this.doc.registerFont("semibold", a.semibold);
@@ -130,7 +136,8 @@ export class PdfDoc {
     this.doc.rect(0, 0, PAGE.width, h).fill(C.panel);
     const logoH = 66;
     const logoW = (logoH * 512) / 492;
-    this.doc.image(loadAssets().logo, this.right - logoW, (h - logoH) / 2, { height: logoH });
+    if (this.brandLogo) this.doc.image(this.brandLogo, this.right - logoW, (h - logoH) / 2, { fit: [logoW, logoH] });
+    else this.doc.image(loadAssets().logo, this.right - logoW, (h - logoH) / 2, { height: logoH });
     const titleRight = this.right - logoW - 18;
     this.textAt(title, { left: this.left + 150, right: titleRight, y: 30, size: 20, font: "bold", color: "#ffffff", maxLines: 1 });
     this.textAt(subtitle, { left: this.left + 150, right: titleRight, y: 62, size: 9.5, color: C.onPanelMuted });
@@ -253,7 +260,7 @@ export class PdfDoc {
       this.doc.switchToPage(i);
       const y = PAGE.height - 42;
       this.doc.moveTo(this.left, y - 6).lineTo(this.right, y - 6).lineWidth(0.5).strokeColor(C.line).stroke();
-      this.textAt(`Benuuprint · ${stamp}`, { left: this.left + 90, right: this.right, y, size: 7.5, color: C.muted });
+      this.textAt(`${this.brandName} · ${stamp}`, { left: this.left + 90, right: this.right, y, size: 7.5, color: C.muted });
       this.textAt(`صفحة ${i - range.start + 1} من ${range.count}`, { left: this.left, right: this.left + 85, y, size: 7.5, color: C.muted, align: "left" });
     }
     return new Promise((resolve, reject) => {

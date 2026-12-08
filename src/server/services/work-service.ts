@@ -26,14 +26,14 @@ function invalid(error: { issues: unknown[] } & Parameters<typeof toFieldErrors>
   throw new AppError("VALIDATION_ERROR", undefined, { fieldErrors: toFieldErrors(error) });
 }
 
-async function findValidWorkday(tx: DbTransaction, workerId: string, workDate: string) {
+export async function findValidWorkday(tx: DbTransaction, workerId: string, workDate: string) {
   return tx.workerWorkday.findFirst({
     where: { workerId, workDate: dateFromString(workDate), voidedAt: null },
     select: { id: true, worked: true },
   });
 }
 
-async function insertWorkday(
+export async function insertWorkday(
   tx: DbTransaction,
   actor: Actor,
   data: { workerId: string; workDate: string; worked: boolean; wage: Cents; notes?: string; idempotencyKey: string; auto?: boolean; createdAt?: Date },
