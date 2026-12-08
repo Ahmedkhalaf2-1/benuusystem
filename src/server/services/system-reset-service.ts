@@ -20,9 +20,13 @@ import { brandingKeys } from "./branding-service";
  * settings and branding, the migration history, login-attempt protection and
  * the security audit history (logins, account changes, branding, resets).
  *
- * One transaction: TRUNCATE takes exclusive locks, so concurrent writes wait
- * and then see the empty tables; a second reset at the same time is refused by
- * an advisory lock. Business files (designs, payment proofs) are removed only
+ * One transaction. A second reset at the same time is refused by an advisory
+ * lock. The reset first takes ACCESS EXCLUSIVE locks on every table it changes
+ * (in-flight writers finish first; new readers and writers queue), then stamps
+ * system_settings 'data_reset'.lockedAt. The reset_write_guard triggers
+ * (migration 20270122090000) refuse any write from a transaction that began
+ * before that stamp, so a queued write can never recreate pre-reset data; a
+ * queued write that references a removed row also fails its foreign key. Business files (designs, payment proofs) are removed only
  * after the commit, never branding or profile pictures. Backups are untouched.
  */
 
@@ -34,6 +38,7 @@ const KEEP = [
 ];
 const SECURITY_AUDIT = ["LOGIN_SUCCESS", "LOGIN_FAILED", "LOGIN_BLOCKED_INACTIVE", "LOGIN_RATE_LIMITED", "USER_CREATED", "USER_PASSWORD_RESET", "USER_ACTIVATED", "USER_DEACTIVATED", "USER_SESSIONS_REVOKED", "USER_PERMISSIONS_CHANGED", "USER_PASSWORD_CHANGED", "USER_PROFILE_UPDATED", "USER_JOB_TITLE_CHANGED", "BRANDING_UPDATED", "SYSTEM_DATA_RESET"];
 const LOCK_ID = 7_301_995_001;
+const LOCK_FIRST = ["counters", "financial_accounts", "sessions", "users", "suppliers", "audit_logs"];
 
 export type ResetResult = { tablesCleared: number; usersRemoved: number; filesRemoved: number; remaining: Record<string, number> };
 
@@ -50,6 +55,18 @@ export async function resetSystemData(db: PrismaClient, actor: Actor, payload: {
     async (tx) => {
       const locked = await tx.$queryRaw<{ ok: boolean }[]>`SELECT pg_try_advisory_xact_lock(${LOCK_ID}) AS ok`;
       if (!locked[0]?.ok) throw new AppError("CONFLICT", "في تصفير شغال دلوقتي — استنى لحد ما يخلص");
+      await tx.$executeRawUnsafe(`SET LOCAL app.system_reset = 'on'`);
+      await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '20s'`);
+      const tables = (await tx.$queryRaw<{ t: string }[]>`SELECT tablename AS t FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename`).map((r) => r.t).filter((t) => !KEEP.includes(t));
+      // Kept tables the reset changes first, then every business table.
+      const lockList = [...LOCK_FIRST, ...tables];
+      try {
+        await tx.$executeRawUnsafe(`LOCK TABLE ${lockList.map((t) => `"${t}"`).join(", ")} IN ACCESS EXCLUSIVE MODE`);
+      } catch (error) {
+        throw new AppError("CONFLICT", "في عمليات شغالة على النظام دلوقتي — جرّب التصفير تاني بعد دقيقة", { cause: error });
+      }
+      await tx.$executeRaw`INSERT INTO system_settings (key, value, updated_at) VALUES ('data_reset', jsonb_build_object('lockedAt', clock_timestamp()), now())
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`;
       const owners = (await tx.user.findMany({ where: { role: "OWNER_ADMIN" }, select: { id: true, avatarKey: true } }));
       for (const o of owners) if (o.avatarKey) keepFiles.add(o.avatarKey);
       const ownerIds = owners.map((o) => o.id);
@@ -65,7 +82,6 @@ export async function resetSystemData(db: PrismaClient, actor: Actor, payload: {
       for (const t of ["finance_settings", "work_kind_settings"]) {
         await tx.$executeRawUnsafe(`UPDATE "${t}" SET updated_by_id = $1::uuid WHERE updated_by_id IS NOT NULL AND NOT (updated_by_id = ANY($2::uuid[]))`, actor.id, ownerIds);
       }
-      const tables = (await tx.$queryRaw<{ t: string }[]>`SELECT tablename AS t FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename`).map((r) => r.t).filter((t) => !KEEP.includes(t));
       // No CASCADE: if a kept table still pointed at one of these, the whole reset aborts (nothing half-done).
       await tx.$executeRawUnsafe(`TRUNCATE ${tables.map((t) => `"${t}"`).join(", ")}`);
       await tx.$executeRawUnsafe(`DELETE FROM sessions WHERE NOT (user_id = ANY($1::uuid[]))`, ownerIds);

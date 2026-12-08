@@ -248,6 +248,64 @@ describe.skipIf(!hasTestDatabase)("people & system phase 3 (PostgreSQL)", () => 
     expect((await db.order.findUniqueOrThrow({ where: { id: again.orderId } })).number).toBe(1);
   });
 
+  it("24b. reset vs concurrent writes: in-flight writes finish first and are wiped; queued writes can't recreate pre-reset data", async () => {
+    const opt = async (category: string, code: string) => (await db.optionValue.findFirstOrThrow({ where: { category, code } })).id;
+    const { orderId } = await createOrder(db, owner, { idempotencyKey: randomUUID(), customer: { mode: "new", name: "عميل", phone: "01012345678" }, title: "طباعة", productType: "متعدد", pricing: "items", unit: "PIECE", groups: [{ serviceType: "DTF", quantity: "5", unitPrice: "50", spec: { pass: await opt("DTF_PASS", "PASS_6_80") }, placements: [{ optionId: await opt("PLACEMENT", "LEFT_CHEST") }] }] as never, receivedDate: TODAY, deliveryDate: "2099-12-31" } as never);
+    const workerId = await worker();
+    const clients = Array.from({ length: 4 }, () => createTestPrisma());
+    const [inflight, resetter, queuedTx, queuedSvc] = clients;
+    const waiting = async (n: number) => {
+      for (let i = 0; i < 200; i++) {
+        const [{ c }] = await db.$queryRaw<{ c: bigint }[]>`SELECT count(*) AS c FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`;
+        if (Number(c) >= n) return;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      throw new Error(`expected ${n} waiting sessions`);
+    };
+    try {
+      // 1. An in-flight business write holds "workers" (the last table the reset locks).
+      let releaseInflight!: () => void;
+      const hold = new Promise<void>((r) => (releaseInflight = r));
+      let inflightStarted!: () => void;
+      const started = new Promise<void>((r) => (inflightStarted = r));
+      const inflightDone = inflight.$transaction(async (tx) => {
+        await tx.worker.update({ where: { id: workerId }, data: { name: "قديم" } });
+        inflightStarted();
+        await hold;
+      }, { timeout: 30_000 });
+      await started;
+      // 2. The reset starts and waits for it (every other table already locked).
+      const resetDone = resetSystemData(resetter, owner, { password: OWNER.password, phrase: RESET_PHRASE });
+      await waiting(1);
+      // 3. Writes queued behind the reset: an independent insert in a transaction that began
+      //    before the reset, and a payment on the old order through the real service.
+      const queuedInsert = queuedTx.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT 1`;
+        await tx.customer.create({ data: { name: "عميل قديم", createdById: owner.id } });
+      }, { timeout: 30_000 });
+      const queuedPayment = recordPayment(queuedSvc, owner, { orderId, idempotencyKey: randomUUID(), amount: "50", paidAt: TODAY, method: "CASH" });
+      const queued = Promise.allSettled([queuedInsert, queuedPayment]);
+      await waiting(3);
+      releaseInflight();
+      await inflightDone;
+      const r = await resetDone;
+      const [ins, pay] = await queued;
+      expect(ins.status === "rejected" && String(ins.reason)).toMatch(/SYSTEM_RESET_STALE_WRITE/);
+      expect(pay.status === "rejected" && pay.reason).toMatchObject({ code: "NOT_FOUND" });
+      expect(r.remaining).toMatchObject({ orders: 0, customers: 0, order_payments: 0, workers: 0, treasury_movements: 0 });
+      expect(await db.customer.count()).toBe(0);
+      expect(await db.orderPayment.count()).toBe(0);
+      expect(await db.worker.count()).toBe(0);
+      // New writes after the reset work normally.
+      const fresh = await createOrder(db, owner, { idempotencyKey: randomUUID(), customer: { mode: "new", name: "جديد", phone: "01012345679" }, title: "بعد التصفير", productType: "متعدد", pricing: "items", unit: "PIECE", groups: [{ serviceType: "DTF", quantity: "1", unitPrice: "50", spec: { pass: await opt("DTF_PASS", "PASS_6_80") }, placements: [{ optionId: await opt("PLACEMENT", "LEFT_CHEST") }] }] as never, receivedDate: TODAY, deliveryDate: "2099-12-31" } as never);
+      expect((await db.order.findUniqueOrThrow({ where: { id: fresh.orderId } })).number).toBe(1);
+      await recordPayment(db, owner, { orderId: fresh.orderId, idempotencyKey: randomUUID(), amount: "10", paidAt: TODAY, method: "CASH" });
+      expect(await db.orderPayment.count()).toBe(1);
+    } finally {
+      await Promise.all(clients.map((c) => c.$disconnect()));
+    }
+  }, 60_000);
+
   it("password hashing never stores plaintext", async () => {
     const h = await hashPassword("secret-pass-1");
     expect(h.startsWith("$argon2")).toBe(true);
