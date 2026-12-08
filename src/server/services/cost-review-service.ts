@@ -140,7 +140,7 @@ export type CostEntryView = {
   notes: string | null;
   revisions: { at: Date; reason: string; byName: string; before: unknown; after: unknown }[];
   /** Phase 3: "inventory" = posted automatically from a stock movement (not editable here). */
-  source: "inventory" | null;
+  source: "inventory" | "adjustment" | null;
   /** Shared order cost (no item, no department, not from inventory) and how it is split (null = not yet). */
   shared: boolean;
   allocationMethod: string | null;
@@ -255,7 +255,7 @@ export async function getCostWorkspace(db: DbClient, actor: Actor, orderId: stri
       description: c.description,
       notes: c.notes,
       revisions: c.revisions.map((r) => ({ at: r.createdAt, reason: r.reason, byName: r.changedBy.name, before: r.before, after: r.after })),
-      source: c.sourceType ? "inventory" : null,
+      source: c.sourceType === "INVENTORY_MOVEMENT" ? "inventory" : c.sourceType ? "adjustment" : null,
       shared: !c.sourceType && !c.orderGroupId && !c.departmentId,
       allocationMethod: c.allocationMethod,
       duplicateConfirmed: c.duplicateConfirmedAt !== null,
@@ -606,6 +606,8 @@ export async function closeOrderCosts(db: PrismaClient, actor: Actor, payload: u
       await tx.orderCost.updateMany({ where: { id: d.id, isDraft: true }, data: { isDraft: false, postedAt: now, ...(chosen.has(d.id) ? { supplierId: chosen.get(d.id) } : {}) } });
     }
     await tx.order.update({ where: { id: input.orderId }, data: { costStatus: "CLOSED", costReviewedAt: now, costReviewedById: actor.id, costVersion: { increment: 1 } } });
+    // Phase 2: closing the whole order closes every item still open.
+    await tx.orderGroup.updateMany({ where: { orderId: input.orderId, costClosedAt: null }, data: { costClosedAt: now, costClosedById: actor.id } });
     const total = costs.reduce((s, c) => s + toCents(c.amount), 0n);
     await recordAudit(tx, {
       userId: actor.id,
@@ -638,6 +640,8 @@ export async function reopenOrderCosts(db: PrismaClient, actor: Actor, payload: 
     if (order.costStatus !== "CLOSED" && order.costStatus !== "NEEDS_REVIEW") return { changed: false };
     if (order.costVersion !== input.expectedVersion) throw new AppError("CONFLICT", "التكاليف اتعدلت من شوية. افتح الصفحة تاني.");
     await tx.order.update({ where: { id: input.orderId }, data: { costStatus: "IN_PROGRESS", costVersion: { increment: 1 } } });
+    // Reopening the whole order reopens its items too.
+    await tx.orderGroup.updateMany({ where: { orderId: input.orderId }, data: { costClosedAt: null, costClosedById: null, costZeroConfirmed: false } });
     await recordAudit(tx, { userId: actor.id, action: AUDIT_ACTIONS.COST_REVIEW_REOPENED, entityType: "Order", entityId: input.orderId, metadata: { number: order.number, from: order.costStatus, reason: input.reason } });
     return { changed: true };
   });

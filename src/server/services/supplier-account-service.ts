@@ -229,7 +229,8 @@ const payBody = z.object({
   reference: optional(80),
   attachmentId: z.uuid().optional().or(z.literal("").transform(() => undefined)),
   notes: optional(500),
-  allocations: z.array(z.object({ target, amount: money("amount") })).min(1, "وزّع الدفعة على فاتورة واحدة على الأقل").max(100),
+  /** Omitted = «دفع دفعة»: allocated oldest-first to the open obligations (never above what is owed). */
+  allocations: z.array(z.object({ target, amount: money("amount") })).min(1, "وزّع الدفعة على فاتورة واحدة على الأقل").max(100).optional(),
 });
 
 function parse<T extends z.ZodTypeAny>(schema: T, payload: unknown): z.output<T> {
@@ -259,11 +260,14 @@ async function lockedObligations(tx: DbTransaction, supplierId: string, targets:
  */
 export async function paySupplier(db: PrismaClient, actor: Actor, payload: unknown): Promise<{ paymentId: string; created: boolean }> {
   assertPermission(actor, "payables:pay");
-  const input = parse(payBody, payload);
-  const allocated = input.allocations.reduce((s, a) => s + a.amount, 0n);
-  if (allocated !== input.amount) bad("allocations", `مجموع التوزيع (${formatMoney(allocated)}) لازم يساوي المبلغ (${formatMoney(input.amount)})`);
-  const keys = input.allocations.map((a) => `${a.target.kind}:${a.target.id}`);
-  if (new Set(keys).size !== keys.length) bad("allocations", "نفس الفاتورة متكررة في التوزيع");
+  const parsed = parse(payBody, payload);
+  if (parsed.allocations) {
+    const allocated = parsed.allocations.reduce((s, a) => s + a.amount, 0n);
+    if (allocated !== parsed.amount) bad("allocations", `مجموع التوزيع (${formatMoney(allocated)}) لازم يساوي المبلغ (${formatMoney(parsed.amount)})`);
+    const keys = parsed.allocations.map((a) => `${a.target.kind}:${a.target.id}`);
+    if (new Set(keys).size !== keys.length) bad("allocations", "نفس الفاتورة متكررة في التوزيع");
+  }
+  const input = { ...parsed, allocations: parsed.allocations ?? [] };
 
   const replay = async () => {
     const prior = await db.supplierPayment.findUnique({ where: { idempotencyKey: input.idempotencyKey }, select: { id: true, supplierId: true } });
@@ -283,6 +287,19 @@ export async function paySupplier(db: PrismaClient, actor: Actor, payload: unkno
       }
       await assertPeriodOpen(tx, input.paidAt, "دفعة المورد");
       await assertLinkableAttachment(tx, actor, input.attachmentId);
+      if (input.allocations.length === 0) {
+        // Oldest first, under the supplier lock; an amount above what is owed would be an advance — refused.
+        const open = (await loadObligations(tx, [input.supplierId])).filter((o) => o.remaining > 0n).sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+        const owed = open.reduce((sum, o) => sum + o.remaining, 0n);
+        if (input.amount > owed) bad("amount", owed > 0n ? `المبلغ أكبر من المستحق للمورد (${formatMoney(owed)}) — الدفعات المقدمة محتاجة موافقة المالك` : "مفيش مستحقات على المورد دلوقتي");
+        let left = input.amount;
+        for (const o of open) {
+          if (left <= 0n) break;
+          const take = o.remaining < left ? o.remaining : left;
+          input.allocations.push({ target: { kind: o.kind, id: o.id }, amount: take });
+          left -= take;
+        }
+      }
       const obligations = await lockedObligations(tx, input.supplierId, input.allocations.map((a) => a.target));
       input.allocations.forEach((a, i) => {
         const o = obligations.get(`${a.target.kind}:${a.target.id}`);

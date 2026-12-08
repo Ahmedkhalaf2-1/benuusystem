@@ -37,6 +37,8 @@ export function BatchForm({ kind, orderId, unit, groups, today }: { kind: Kind; 
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [placements, setPlacements] = useState<Set<string>>(new Set());
   const [values, setValues] = useState<Record<string, string>>({});
+  /** Delivery only: placement handovers (operational, per placement / size), kept apart from garments. */
+  const [handed, setHanded] = useState<Record<string, string>>({});
   const [date, setDate] = useState(today);
   const [notes, setNotes] = useState("");
   const [message, setMessage] = useState<string>();
@@ -80,24 +82,40 @@ export function BatchForm({ kind, orderId, unit, groups, today }: { kind: Kind; 
     return out;
   }
 
+  function handoverLines() {
+    const out: { orderGroupId: string; placementId: string; sizeId?: string; quantity: number }[] = [];
+    for (const [k, raw] of Object.entries(handed)) {
+      const v = normalizeDigits(raw).trim();
+      if (!v) continue;
+      const q = Number(v);
+      if (!Number.isInteger(q) || q <= 0) throw new Error("اكتب عدد صحيح في تسليم شغل المكان");
+      const [orderGroupId, placementId, sizeId] = k.split("|");
+      if (!picked.has(orderGroupId!)) continue;
+      out.push({ orderGroupId: orderGroupId!, placementId: placementId!, ...(sizeId ? { sizeId } : {}), quantity: q });
+    }
+    return out;
+  }
+
   function submit(event: React.FormEvent) {
     event.preventDefault();
     if (pending || !mode) return;
     let payloadLines: ReturnType<typeof lines> = [];
+    let handovers: ReturnType<typeof handoverLines> = [];
     if (mode === "PARTIAL") {
       try {
         payloadLines = lines();
+        if (kind === "delivery") handovers = handoverLines();
       } catch (e) {
         return setMessage((e as Error).message);
       }
-      if (payloadLines.length === 0) return setMessage(kind === "production" ? "اختار البند والمكان واكتب الكمية اللي اتعملت" : "اختار البند واكتب الكمية اللي اتسلمت");
+      if (payloadLines.length === 0 && handovers.length === 0) return setMessage(kind === "production" ? "اختار البند والمكان واكتب الكمية اللي اتعملت" : "اختار البند واكتب الكمية اللي اتسلمت");
     }
     setMessage(undefined);
     start(async () => {
       const result =
         kind === "production"
           ? await recordProductionBatchAction({ orderId, idempotencyKey: requestId, mode, date, notes, lines: payloadLines })
-          : await recordDeliveryBatchAction({ orderId, idempotencyKey: requestId, mode, deliveredAt: date, notes, lines: payloadLines });
+          : await recordDeliveryBatchAction({ orderId, idempotencyKey: requestId, mode, deliveredAt: date, notes, lines: payloadLines, handovers });
       if (!result.ok) {
         const first = Object.values(result.fieldErrors ?? {})[0]?.[0];
         setMessage(first ?? result.message);
@@ -224,6 +242,26 @@ export function BatchForm({ kind, orderId, unit, groups, today }: { kind: Kind; 
                           </p>
                         )}
                         <Quantities g={g} values={values} setValues={setValues} unitLabel={u} kind={kind} />
+                        {kind === "delivery" && g.placements.length > 0 && (
+                          <details className="rounded-xl bg-well p-3" data-testid="placement-handovers">
+                            <summary className="cursor-pointer text-sm font-semibold">تسليم شغل مكان (داخلي — مش قطع للعميل)</summary>
+                            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                              {g.placements.flatMap((p) =>
+                                (g.sizes.length > 0 ? g.sizes.map((s) => ({ sid: s.id as string | undefined, label: `${p.label} — مقاس ${s.label}`, done: s.placement[p.id] ?? 0 })) : [{ sid: undefined as string | undefined, label: p.label, done: g.placement[p.id] ?? 0 }]).map((r) => {
+                                  const k = [g.id, p.id, r.sid ?? ""].join("|");
+                                  return (
+                                    <label key={k} className="flex flex-col gap-1 text-xs text-graphite">
+                                      <span>
+                                        {r.label} — اتعمل <b className="tabular text-ink">{formatNumber(r.done)}</b>
+                                      </span>
+                                      <Input inputMode="numeric" value={handed[k] ?? ""} onChange={(e) => setHanded({ ...handed, [k]: e.target.value })} placeholder="0" aria-label={`تسليم ${r.label}`} className="tabular h-10 text-center" />
+                                    </label>
+                                  );
+                                }),
+                              )}
+                            </div>
+                          </details>
+                        )}
                       </>
                     )}
                   </div>

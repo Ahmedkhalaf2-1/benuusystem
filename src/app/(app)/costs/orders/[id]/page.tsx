@@ -24,6 +24,8 @@ import { ActionForm, Inline, inputClass } from "@/components/inventory/action-fo
 import { getOrderProfitability } from "@/server/services/profitability-service";
 import { ProfitabilityPanel } from "@/components/finance/profitability-panel";
 import { COST_STATUS_LABELS } from "@/lib/finance/cost-review-labels";
+import { ItemCosts } from "@/components/costs/item-costs";
+import { getOrderItemCosts } from "@/server/services/item-cost-service";
 
 export const metadata: Metadata = { title: "تكاليف الأوردر" };
 
@@ -50,6 +52,13 @@ export default async function OrderCostsPage(props: PageProps<"/costs/orders/[id
   const review = await getClosingReview(prisma, user, ws.order.id);
   const suspects = new Set(review.blockers.duplicates.map((d) => d.costId));
   const multiDept = new Set(ws.items.map((i) => i.departmentName ?? "")).size > 1;
+  // Phase 2: item-by-item closing.
+  const [itemCosts, products] = await Promise.all([
+    getOrderItemCosts(prisma, user, ws.order.id),
+    prisma.productPreset.findMany({ where: { isActive: true, classification: "RAW_MATERIAL" }, orderBy: { name: "asc" }, select: { id: true, name: true, unit: true } }),
+  ]);
+  const draftsWithoutSupplier: Record<string, { id: string; label: string }[]> = {};
+  for (const e of live) if (e.draft && !e.supplier && e.itemId) (draftsWithoutSupplier[e.itemId] ??= []).push({ id: e.id, label: e.materialName ?? e.description ?? "تكلفة" });
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
@@ -75,6 +84,19 @@ export default async function OrderCostsPage(props: PageProps<"/costs/orders/[id
           فتح الأوردر
         </Link>
       </div>
+
+      {itemCosts && (
+        <ItemCosts
+          data={itemCosts}
+          draftsWithoutSupplier={draftsWithoutSupplier}
+          suppliers={suppliers}
+          products={products}
+          canClose={canClose}
+          canConsume={hasPermission(user, "inventory:consume")}
+          showProfit={hasPermission(user, "finance:reports") || hasPermission(user, "orders:view-prices")}
+          today={today}
+        />
+      )}
 
       <p className="flex items-baseline justify-between rounded-2xl bg-panel px-4 py-3 text-on-panel">
         <span className="text-sm text-on-panel-muted">إجمالي تكاليف الأوردر ({live.length} بند)</span>

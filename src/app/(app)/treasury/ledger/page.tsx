@@ -1,5 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { PAYMENT_METHOD_LABELS } from "@/lib/orders/labels";
+import { MonthPicker } from "@/components/period/month-picker";
+import { currentMonthKey, MONTH_RE, previousMonthKey, resolveMonth } from "@/lib/period/month";
 import { Flash } from "@/components/flash";
 import { BackLink } from "@/components/page-header";
 import { egp } from "@/components/reports/report-ui";
@@ -15,14 +18,32 @@ import { getLedger, getTreasuryOverview } from "@/server/services/treasury-servi
 
 export const metadata: Metadata = { title: "سجل حركات الخزنة" };
 
+/** Transaction types of the treasury ledger (actual money only — unpaid purchases never appear). */
+const KIND_LABELS: Record<string, string> = {
+  CUSTOMER_PAYMENT: "تحصيل من عميل",
+  CUSTOMER_ADVANCE: "دفعة مقدمة من عميل",
+  CUSTOMER_REFUND: "فلوس رجعت لعميل",
+  SUPPLIER_OR_COST: "دفع لمورد / شراء",
+  SUPPLIER_REFUND: "فلوس رجعت من مورد",
+  EXPENSE: "مصروف مدفوع",
+  WAGE: "عمالة",
+  CAPITAL_IN: "إيداع",
+  DRAWING: "سحب",
+  TRANSFER: "تحويل داخلي",
+  ADJUSTMENT: "تسوية",
+  OPENING: "رصيد افتتاحي",
+};
+
 export default async function TreasuryLedgerPage(props: PageProps<"/treasury/ledger">) {
   const user = await requirePermission("treasury:view");
   const sp = await props.searchParams;
   const today = todayDateString();
   const month = monthRange(today);
   const pick = (v: unknown, d: string) => (typeof v === "string" && isValidDateString(v) ? v : d);
-  let from = pick(sp.from, month.from);
-  let to = pick(sp.to, today);
+  // Shared month selector: a whole calendar month of movements (opening / closing balances around it).
+  const picked = typeof sp.month === "string" && MONTH_RE.test(sp.month) ? resolveMonth(sp.month) : null;
+  let from = picked ? picked.from : pick(sp.from, month.from);
+  let to = picked ? (picked.to < today ? picked.to : today) : pick(sp.to, today);
   if (from > to) [from, to] = [to, from];
   const overview = await getTreasuryOverview(prisma, user, { from, to });
   const accountId = typeof sp.account === "string" && overview.accounts.some((a) => a.id === sp.account) ? sp.account : null;
@@ -34,6 +55,7 @@ export default async function TreasuryLedgerPage(props: PageProps<"/treasury/led
       <BackLink href="/treasury" label="الخزنة والحسابات" />
       <h1 className="font-display text-[1.6rem] font-semibold">سجل حركات الخزنة</h1>
 
+      <MonthPicker value={picked?.key ?? ""} current={currentMonthKey()} previous={previousMonthKey()} allowAll />
       <form className="grid grid-cols-2 gap-2 rounded-2xl border border-line bg-surface p-3 sm:grid-cols-4" method="get">
         <NativeSelect name="account" defaultValue={accountId ?? ""} aria-label="الحساب" className="col-span-2 sm:col-span-1">
           <option value="">كل الحسابات</option>
@@ -79,6 +101,7 @@ export default async function TreasuryLedgerPage(props: PageProps<"/treasury/led
                 <tr>
                   <th scope="col" className="px-4 py-2.5 text-start font-semibold">التاريخ</th>
                   <th scope="col" className="px-4 py-2.5 text-start font-semibold">البيان</th>
+                  <th scope="col" className="px-4 py-2.5 text-start font-semibold">النوع</th>
                   <th scope="col" className="px-4 py-2.5 text-start font-semibold">الحساب</th>
                   <th scope="col" className="px-4 py-2.5 text-end font-semibold">دخل</th>
                   <th scope="col" className="px-4 py-2.5 text-end font-semibold">خرج</th>
@@ -108,6 +131,11 @@ export default async function TreasuryLedgerPage(props: PageProps<"/treasury/led
                         </span>
                       )}
                       {r.movementId && <VoidMovementForm id={r.movementId} />}
+                    </td>
+                    <td className="px-4 py-3 text-xs" data-testid="ledger-kind">
+                      <span className="font-semibold">{KIND_LABELS[r.kind] ?? r.kind}</span>
+                      {r.method && <span className="block text-graphite">{PAYMENT_METHOD_LABELS[r.method as keyof typeof PAYMENT_METHOD_LABELS] ?? r.method}</span>}
+                      {r.department && <span className="block text-graphite">{r.department}</span>}
                     </td>
                     <td className="px-4 py-3 text-graphite">
                       {r.accountName}

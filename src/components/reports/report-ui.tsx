@@ -50,11 +50,20 @@ export function PeriodPicker({ period, basePath, extra = {} }: { period: Period;
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2" aria-label="الفترة">
         <Link href={href({})} className={chip(period.kind === "this")}>
-          الشهر ده
+          الشهر الحالي
         </Link>
         <Link href={href({ period: "last" })} className={chip(period.kind === "last")}>
-          الشهر اللي فات
+          الشهر السابق
         </Link>
+        <form action={basePath} method="get" className="inline-flex items-center gap-1" aria-label="شهر معيّن">
+          {Object.entries(extra).map(([k, v]) => (
+            <input key={k} type="hidden" name={k} value={v} />
+          ))}
+          <input type="month" name="month" aria-label="شهر وسنة" defaultValue={period.from.slice(0, 7)} className={cn("h-10 rounded-full border border-line bg-surface px-3 text-sm", period.kind === "month" && "ring-2 ring-brand-solid")} dir="ltr" />
+          <button type="submit" className="h-10 rounded-full bg-well px-3 text-sm font-semibold">
+            عرض
+          </button>
+        </form>
         <details className="group/period" open={period.kind === "custom"}>
           <summary className={cn(chip(period.kind === "custom"), "cursor-pointer list-none gap-1.5 [&::-webkit-details-marker]:hidden")}>
             <CalendarRange className="size-4" aria-hidden="true" />

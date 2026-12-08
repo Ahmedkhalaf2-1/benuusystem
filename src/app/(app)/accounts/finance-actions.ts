@@ -111,12 +111,16 @@ export async function paySupplierAction(_prev: OkResult | null, f: FormData): Pr
         reference: str(f, "reference"),
         attachmentId: str(f, "attachmentId"),
         notes: str(f, "notes"),
-        allocations: amounts(f, "alloc_").map((a) => {
-          const [kind, id] = a.id.split(":");
-          return { target: { kind, id }, amount: a.amount };
-        }),
+        // No allocation typed («دفع دفعة») → the service allocates oldest first.
+        allocations: (() => {
+          const list = amounts(f, "alloc_").map((a) => {
+            const [kind, id] = a.id.split(":");
+            return { target: { kind, id }, amount: a.amount };
+          });
+          return list.length > 0 ? list : undefined;
+        })(),
       }),
-    [`/suppliers/${supplierId}`, `/suppliers/${supplierId}/account`],
+    [`/suppliers/${supplierId}`, `/suppliers/${supplierId}/account`, "/suppliers", "/treasury"],
   );
 }
 

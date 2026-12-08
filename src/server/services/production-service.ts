@@ -914,6 +914,8 @@ const deliveryBatchSchema = z.object({
   deliveredAt: batchDate,
   notes: z.string().trim().max(500).optional().transform((v) => v || undefined),
   lines: z.array(batchLine.omit({ placementId: true })).max(500).default([]),
+  /** Placement-level handovers («تسليم شغل مكان») — operational, never customer garments. */
+  handovers: z.array(batchLine.required({ placementId: true })).max(500).default([]),
 });
 
 export type ProductionBatchPayload = z.input<typeof productionBatchSchema>;
@@ -1118,15 +1120,15 @@ export async function recordDeliveryBatch(db: PrismaClient, actor: Actor, payloa
   const parsed = deliveryBatchSchema.safeParse(payload);
   if (!parsed.success) invalid(parsed.error);
   const input = parsed.data;
-  if (input.mode === "PARTIAL" && input.lines.length === 0) throw new AppError("VALIDATION_ERROR", "اختار البنود واكتب الكميات اللي اتسلمت");
-  const firstKey = rowKey(input.idempotencyKey, "d0");
-  const replay = async () => ((await db.delivery.findUnique({ where: { idempotencyKey: firstKey }, select: { id: true } })) ? { created: false, rows: 0, skipped: [] } : null);
+  if (input.mode === "PARTIAL" && input.lines.length === 0 && input.handovers.length === 0) throw new AppError("VALIDATION_ERROR", "اختار البنود واكتب الكميات اللي اتسلمت");
+  const firstKey = rowKey(input.idempotencyKey, input.lines.length === 0 && input.mode === "PARTIAL" ? "h0" : "d0");
+  const replay = async () => ((await db.delivery.findUnique({ where: { idempotencyKey: firstKey }, select: { id: true } })) || (await db.placementHandover.findUnique({ where: { idempotencyKey: firstKey }, select: { id: true } })) ? { created: false, rows: 0, skipped: [] } : null);
   const prior = await replay();
   if (prior) return prior;
   try {
     return await db.$transaction(async (tx) => {
       const ctx = await openOrderForWrite(tx, actor, input.orderId);
-      if (await tx.delivery.findUnique({ where: { idempotencyKey: firstKey }, select: { id: true } })) return { created: false, rows: 0, skipped: [] };
+      if ((await tx.delivery.findUnique({ where: { idempotencyKey: firstKey }, select: { id: true } })) || (await tx.placementHandover.findUnique({ where: { idempotencyKey: firstKey }, select: { id: true } }))) return { created: false, rows: 0, skipped: [] };
       await assertPeriodOpen(tx, input.deliveredAt, "التسليم");
       await assertOrderPeriodOpen(tx, input.orderId);
       let seq = 0;
@@ -1159,8 +1161,26 @@ export async function recordDeliveryBatch(db: PrismaClient, actor: Actor, payloa
       for (const { g, line } of lines) {
         await labelled(g, () => deliverLine(tx, actor, ctx, g, line, meta()));
       }
+      // Placement handovers: per placement (+ size), capped by that placement's produced pieces.
+      let h = 0;
+      for (const l of input.handovers) {
+        const g = findGroup(ctx.groups, l.orderGroupId);
+        const p = g.placements.find((x) => x.id === l.placementId);
+        if (!p) throw new AppError("VALIDATION_ERROR", `المكان مش تبع «${g.label}»`);
+        if (g.sizes.length > 0 && !l.sizeId) throw new AppError("VALIDATION_ERROR", `«${g.label}» بمقاسات — اكتب كمية كل مقاس`);
+        const u = unitOf(g, l.sizeId);
+        const produced = u.placement[p.id] ?? 0;
+        const handedRows = await tx.placementHandover.aggregate({ where: { orderGroupId: g.id, placementId: p.id, voidedAt: null, ...(l.sizeId ? { orderGroupSizeId: l.sizeId } : {}) }, _sum: { quantity: true } });
+        const handed = handedRows._sum.quantity ?? 0;
+        if (handed + l.quantity > produced) throw new AppError("VALIDATION_ERROR", `«${g.label}» — ${p.label}: اتعمل ${produced} واتسلم منهم ${handed} — المتاح ${Math.max(0, produced - handed)} بس`);
+        const row = await tx.placementHandover.create({
+          data: { orderId: input.orderId, orderGroupId: g.id, placementId: p.id, orderGroupSizeId: l.sizeId ?? null, quantity: l.quantity, handedAt: dateFromString(input.deliveredAt), notes: input.notes ?? null, idempotencyKey: rowKey(input.idempotencyKey, `h${h++}`), recordedById: actor.id },
+          select: { id: true },
+        });
+        await recordAudit(tx, { userId: actor.id, action: AUDIT_ACTIONS.PLACEMENT_HANDOVER_RECORDED, entityType: "PlacementHandover", entityId: row.id, metadata: { orderId: input.orderId, orderGroupId: g.id, departmentId: g.departmentId, placement: p.label, quantity: l.quantity, batch: true } });
+      }
       await refreshOrderStatus(tx, actor, input.orderId);
-      return { created: true, rows: lines.length, skipped: [] };
+      return { created: true, rows: lines.length + h, skipped: [] };
     });
   } catch (error) {
     if (isUniqueViolation(error)) {
@@ -1423,4 +1443,55 @@ export async function getProductionDashboard(db: DbClient, actor: Actor) {
       GROUP BY o.unit ORDER BY o.unit`,
   ]);
   return { completedThisMonth: completed[0]?.n ?? 0, deliveriesToday: deliveriesToday[0]?.n ?? 0, deliveredThisMonth: deliveredByUnit };
+}
+
+// ───────────────────────────── Overproduction exception («إنتاج زيادة») ─────────────────────────────
+
+const excessSchema = z.object({
+  idempotencyKey: z.uuid(),
+  orderId: z.uuid(),
+  orderGroupId: z.uuid(),
+  placementId: z.uuid().optional(),
+  sizeId: z.uuid().optional(),
+  quantity: z.number().int().positive("اكتب عدد أكبر من صفر").max(100_000),
+  date: batchDate,
+  reason: z.string().trim().min(3, "اكتب سبب الزيادة").max(300),
+});
+
+/**
+ * Pieces produced BEYOND the ordered quantity, recorded on purpose with a
+ * reason (production:correct). Allowed only once the item (or that
+ * placement / size) is fully produced, and kept apart: it never raises
+ * produced, ready, deliverable or invoiced quantities. Audited; idempotent.
+ */
+export async function recordProductionExcess(db: PrismaClient, actor: Actor, payload: unknown): Promise<Created> {
+  assertPermission(actor, "production:correct");
+  const parsed = excessSchema.safeParse(payload);
+  if (!parsed.success) invalid(parsed.error);
+  const input = parsed.data;
+  return idempotent(
+    () => db.productionExcess.findUnique({ where: { idempotencyKey: input.idempotencyKey }, select: { id: true } }),
+    () =>
+      db.$transaction(async (tx) => {
+        const ctx = await openOrderForWrite(tx, actor, input.orderId);
+        const g = findGroup(ctx.groups, input.orderGroupId);
+        const u = unitOf(g, input.sizeId);
+        if (input.sizeId && !g.sizes.some((s) => s.id === input.sizeId)) throw new AppError("VALIDATION_ERROR", "المقاس مش تبع البند ده");
+        const p = input.placementId ? g.placements.find((x) => x.id === input.placementId) : undefined;
+        if (input.placementId && !p) throw new AppError("VALIDATION_ERROR", "المكان مش تبع البند ده");
+        const full = p ? (u.placement[p.id] ?? 0) >= (input.sizeId ? u.quantity : p.quantity) : u.ready >= u.quantity;
+        if (!full) throw new AppError("VALIDATION_ERROR", "لسه في كمية مطلوبة — سجّلها إنتاج عادي. الزيادة بتتسجل بعد ما المطلوب يخلص.");
+        const row = await tx.productionExcess.create({
+          data: { orderId: input.orderId, orderGroupId: g.id, placementId: p?.id ?? null, sizeLabel: input.sizeId ? (u as SizeProgress).label : null, quantity: input.quantity, workDate: dateFromString(input.date), reason: input.reason, idempotencyKey: input.idempotencyKey, recordedById: actor.id },
+          select: { id: true },
+        });
+        await recordAudit(tx, { userId: actor.id, action: AUDIT_ACTIONS.PRODUCTION_STAGE_RECORDED, entityType: "ProductionExcess", entityId: row.id, metadata: { excess: true, orderId: input.orderId, orderGroupId: g.id, departmentId: g.departmentId, placement: p?.label ?? null, size: input.sizeId ? (u as SizeProgress).label : null, quantity: input.quantity, reason: input.reason } });
+        return row;
+      }),
+  );
+}
+
+/** Recorded overproduction of an order (shown apart from production). */
+export async function listProductionExcess(db: DbClient, orderId: string) {
+  return db.productionExcess.findMany({ where: { orderId }, orderBy: { createdAt: "desc" }, select: { id: true, orderGroupId: true, sizeLabel: true, quantity: true, workDate: true, reason: true, createdAt: true, recordedBy: { select: { name: true } } } });
 }

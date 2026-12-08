@@ -1,12 +1,15 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import type { OkResult } from "@/app/(app)/inventory/actions";
 import { toActionResult, type ActionResult } from "@/lib/actions";
 import { requireUser } from "@/lib/auth/current-user";
 import { prisma } from "@/lib/db/prisma";
 import type { RecordDeliveryPayload, RecordReadyPayload, RecordStagePayload } from "@/lib/validations/production";
 import {
   recordDeliveryBatch,
+  recordProductionExcess,
   recordProductionBatch,
   type DeliveryBatchPayload,
   type ProductionBatchPayload,
@@ -91,4 +94,24 @@ export async function recordProductionBatchAction(payload: ProductionBatchPayloa
 export async function recordDeliveryBatchAction(payload: DeliveryBatchPayload): Promise<BatchActionResult> {
   const user = await requireUser();
   return batch(() => recordDeliveryBatch(prisma, user, payload));
+}
+
+/** «إنتاج زيادة»: audited overproduction beyond the ordered quantity (production:correct). */
+export async function recordExcessAction(_prev: OkResult | null, f: FormData): Promise<OkResult> {
+  const user = await requireUser();
+  const orderId = String(f.get("orderId") ?? "");
+  const failure = await toActionResult(() =>
+    recordProductionExcess(prisma, user, {
+      idempotencyKey: f.get("idempotencyKey"),
+      orderId,
+      orderGroupId: f.get("orderGroupId"),
+      placementId: f.get("placementId") || undefined,
+      quantity: Number(f.get("quantity")),
+      date: f.get("date"),
+      reason: f.get("reason"),
+    }),
+  );
+  if (failure) return failure;
+  revalidatePath(`/orders/${orderId}`);
+  return { ok: true };
 }

@@ -165,6 +165,7 @@ export default async function AccountsPage(props: PageProps<"/accounts">) {
               التقارير
             </h2>
             <ul className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-surface md:grid md:grid-cols-2 md:divide-y-0">
+              <ReportRow href="/accounts/closed" label="أوردرات تكاليفها مقفولة" note="مجمل الربح الشهري حسب تاريخ قفل التكاليف" icon={CalendarCheck} hue="violet" />
               <ReportRow href="/accounts/monthly" label="قفل الشهر والربح" note="الإيراد والتكاليف والربح ورصيد الخزنة" icon={CalendarCheck} hue="violet" />
               <ReportRow href="/accounts/close" label="القفل النهائي للشهر" note="مراجعة وقفل الشهر — بعده مفيش تعديل غير بفتحه" icon={CalendarCheck} hue="violet" />
               <ReportRow href="/accounts/departments" label="ربحية الأقسام" note="الإيراد والتكاليف والمصاريف الموزعة لكل قسم" icon={ClipboardList} hue="green" />

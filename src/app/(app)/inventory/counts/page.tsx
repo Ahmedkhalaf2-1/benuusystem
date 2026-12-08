@@ -7,6 +7,7 @@ import { MonthPicker } from "@/components/period/month-picker";
 import { requirePermission } from "@/lib/auth/current-user";
 import { hasPermission } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
+import { todayDateString } from "@/lib/dates";
 import { currentMonthKey, monthLabelAr, previousMonthKey, resolveMonth } from "@/lib/period/month";
 import { listInventoryCounts, listWarehouses } from "@/server/services/operations-inventory-service";
 
@@ -38,6 +39,10 @@ export default async function CountsPage(props: PageProps<"/inventory/counts">) 
                   </option>
                 ))}
               </select>
+            </label>
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="font-semibold">تاريخ الجرد الفعلي</span>
+              <input type="date" name="countDate" defaultValue={todayDateString()} max={todayDateString()} className={inputClass} />
             </label>
             <button className="h-11 rounded-xl bg-brand-solid px-4 font-semibold text-white">ابدأ / افتح جرد {month.label}</button>
           </form>

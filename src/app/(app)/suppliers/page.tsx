@@ -13,6 +13,8 @@ import { formatNumber } from "@/lib/numbers";
 import { cn } from "@/lib/utils";
 import { getSupplierOutstandingTotal } from "@/server/services/finance-summary-service";
 import { listSuppliers } from "@/server/services/supplier-service";
+import { supplierStats } from "@/server/services/insights-service";
+import { decimalToMilli, formatStock } from "@/lib/inventory/config";
 
 export const metadata: Metadata = { title: "الموردين" };
 
@@ -22,6 +24,8 @@ export default async function SuppliersPage(props: PageProps<"/suppliers">) {
   const q = typeof sp.q === "string" ? sp.q.slice(0, 100) : "";
   const page = Math.max(1, Number.parseInt(typeof sp.page === "string" ? sp.page : "1", 10) || 1);
   const [result, owed] = await Promise.all([listSuppliers(prisma, user, { query: q, page }), getSupplierOutstandingTotal(prisma, user)]);
+  // Lifetime figures (never per month): paid, outstanding and supplied quantities per unit.
+  const stats = await supplierStats(prisma, result.items.map((s) => s.id));
 
   return (
     <div>
@@ -65,8 +69,16 @@ export default async function SuppliersPage(props: PageProps<"/suppliers">) {
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-semibold">{s.name}</p>
                     <p className="text-sm text-muted-foreground">
-                      {s.phone ? <span dir="ltr">{s.phone}</span> : "بدون موبايل"} · مشتريات {formatMoneyString(s.purchased)}
+                      {s.phone ? <span dir="ltr">{s.phone}</span> : "بدون موبايل"} · مشتريات {formatMoneyString(s.purchased)} · اتدفع له {formatMoneyString(stats.get(s.id)?.paid ?? "0")}
                     </p>
+                    {Object.keys(stats.get(s.id)?.supplied ?? {}).length > 0 && (
+                      <p className="text-xs text-graphite" data-testid="supplied-units">
+                        اتورد:{" "}
+                        {Object.entries(stats.get(s.id)!.supplied).map(([u, q]) => (
+                          <span key={u} className="tabular ms-1 font-semibold text-ink">{formatStock(decimalToMilli(q), u)}</span>
+                        ))}
+                      </p>
+                    )}
                   </div>
                   <div className="shrink-0 text-end">
                     <p className="text-[0.7rem] text-muted-foreground">لسه ليه</p>

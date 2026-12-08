@@ -6,6 +6,8 @@ import { NativeSelect } from "@/components/forms/field";
 import { PageHeader } from "@/components/page-header";
 import { SoftIcon } from "@/components/ds/primitives";
 import { Pagination } from "@/components/pagination";
+import { MonthPicker } from "@/components/period/month-picker";
+import { currentMonthKey, MONTH_RE, previousMonthKey, resolveMonth } from "@/lib/period/month";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { ExpenseCategory } from "@/generated/prisma/enums";
@@ -36,6 +38,12 @@ export default async function ExpensesPage(props: PageProps<"/expenses">) {
     const to = str(sp.to);
     if (isValidDateString(from) && isValidDateString(to) && from <= to) range = { from, to };
     else period = "this";
+  }
+  // Shared month selector: a specific calendar month (expense date).
+  const month = MONTH_RE.test(str(sp.month)) ? resolveMonth(str(sp.month)) : null;
+  if (month) {
+    range = { from: month.from, to: month.to };
+    period = "custom";
   }
   const category = EXPENSE_CATEGORIES.includes(str(sp.category) as ExpenseCategory) ? (str(sp.category) as ExpenseCategory) : undefined;
   const page = Math.max(1, Number.parseInt(str(sp.page) || "1", 10) || 1);
@@ -73,11 +81,12 @@ export default async function ExpensesPage(props: PageProps<"/expenses">) {
       <div className="space-y-3">
         <div className="flex flex-wrap gap-2" aria-label="الفترة">
           <Link href={link({ period: "this", from: undefined, to: undefined, page: undefined })} className={chip(period === "this")}>
-            الشهر ده
+            الشهر الحالي
           </Link>
           <Link href={link({ period: "last", from: undefined, to: undefined, page: undefined })} className={chip(period === "last")}>
-            الشهر اللي فات
+            الشهر السابق
           </Link>
+          <MonthPicker value={month?.key ?? (period === "this" ? currentMonthKey() : period === "last" ? previousMonthKey() : "")} current={currentMonthKey()} previous={previousMonthKey()} />
         </div>
         <details open={period === "custom" || !!category} className="group/filter rounded-2xl border border-line bg-surface px-3 open:pb-3">
           <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 text-sm font-semibold [&::-webkit-details-marker]:hidden">

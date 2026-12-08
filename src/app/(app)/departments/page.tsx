@@ -27,7 +27,15 @@ export default async function DepartmentsPage() {
     if (mine.length === 1) redirect(`/departments/${mine[0]!.departmentId}`);
     return (
       <div className="mx-auto max-w-2xl">
-        <PageHeader title="الأقسام" subtitle="الأقسام اللي حسابك يقدر يشوف شغلها" />
+        <PageHeader
+          title="الأقسام"
+          subtitle="الأقسام اللي حسابك يقدر يشوف شغلها"
+          action={
+            <Link href="/inventory/stock" className="inline-flex h-10 items-center rounded-xl border border-line bg-surface px-3 text-sm font-semibold">
+              رصيد مخزن القسم
+            </Link>
+          }
+        />
         {mine.length === 0 ? (
           <EmptyState icon={Layers} title="مفيش أقسام متاحة لحسابك">
             المدير لسه محددلكش قسم، أو الصلاحية اتشالت. كلّمه يحدد لك القسم اللي بتشتغل فيه.

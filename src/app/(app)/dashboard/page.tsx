@@ -5,6 +5,8 @@ import { AlertTriangle, CalendarRange, CheckCircle2, ChevronLeft, Factory, HandC
 import { BarList, PairedColumns } from "@/components/dashboard/charts";
 import { DepartmentSelect } from "@/components/dashboard/department-select";
 import { RememberDashboardFilters } from "@/components/dashboard/remember-filters";
+import { MonthPicker } from "@/components/period/month-picker";
+import { currentMonthKey, MONTH_RE, previousMonthKey, resolveMonth } from "@/lib/period/month";
 import { requireUser } from "@/lib/auth/current-user";
 import { hasPermission } from "@/lib/auth/permissions";
 import { DASHBOARD_PREFS_COOKIE, RANGE_LABELS, RANGE_PRESETS, rangeParams, resolveRange } from "@/lib/dashboard/range";
@@ -119,6 +121,12 @@ function Chip({ href, active, children }: { href: string; active: boolean; child
 const DEPT_LABEL: Record<DepartmentKind, string> = { EMBROIDERY: "التطريز", PRINTING: "الطباعة", PAPER_PRINTING: "طباعة الورق", MANUFACTURING: "التصنيع للغير", POINT_OF_SALE: "نقطة البيع" };
 const scopeRank = (s: { key: string; kind: DepartmentKind | null }) => (s.key === "all" ? -1 : s.kind ? DEPARTMENT_KINDS.indexOf(s.kind) : DEPARTMENT_KINDS.length);
 
+/** The month a range covers exactly (whole calendar month), else "". */
+function monthOfRange(r: { from: string; to: string }) {
+  const m = resolveMonth(r.from.slice(0, 7));
+  return m.from === r.from && m.to === r.to ? m.key : "";
+}
+
 function parseQuery(raw: string | undefined): Record<string, string> {
   if (!raw) return {};
   try {
@@ -133,10 +141,12 @@ export default async function DashboardPage(props: PageProps<"/dashboard">) {
   const sp = await props.searchParams;
   const str = (v: unknown) => (typeof v === "string" ? v : undefined);
   // No filter in the URL → reopen on the filters this device chose last time (re-validated on the server).
-  const fromUrl = ["scope", "range", "from", "to", "work"].some((k) => str(sp[k]) !== undefined);
+  const fromUrl = ["scope", "range", "from", "to", "work", "month"].some((k) => str(sp[k]) !== undefined);
   const saved = fromUrl ? {} : parseQuery((await cookies()).get(DASHBOARD_PREFS_COOKIE)?.value);
   const pick = (k: string) => str(sp[k]) ?? saved[k];
-  const range = resolveRange({ range: pick("range"), from: pick("from"), to: pick("to") });
+  // Shared month selector: a whole calendar month becomes the dashboard's custom range.
+  const pickedMonth = MONTH_RE.test(str(sp.month) ?? "") ? resolveMonth(str(sp.month)) : null;
+  const range = pickedMonth ? resolveRange({ range: "custom", from: pickedMonth.from, to: pickedMonth.to }) : resolveRange({ range: pick("range"), from: pick("from"), to: pick("to") });
   const data = await getDashboard(prisma, user, { scope: pick("scope"), range, workType: pick("work") ?? null });
 
   const firstName = user.name.trim().split(/\s+/)[0];
@@ -240,6 +250,7 @@ export default async function DashboardPage(props: PageProps<"/dashboard">) {
         )}
         <nav aria-label="الفترة" className="-mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] lg:mx-0 lg:flex-wrap lg:px-0">
           <CalendarRange className="size-4 shrink-0 text-graphite" aria-hidden="true" />
+          <MonthPicker value={monthOfRange(data.range)} current={currentMonthKey()} previous={previousMonthKey()} />
           {RANGE_PRESETS.filter((p) => p !== "custom").map((p) => (
             <Chip key={p} href={href({ range: p === "month" ? undefined : p, from: undefined, to: undefined })} active={data.range.preset === p}>
               {RANGE_LABELS[p]}

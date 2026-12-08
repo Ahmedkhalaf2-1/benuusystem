@@ -1186,7 +1186,7 @@ const SORTS: Record<OrderSort, Prisma.OrderOrderByWithRelationInput[]> = {
 export async function orderListFilter(
   db: DbClient,
   actor: Actor,
-  options: { query?: string; status?: OrderStatusFilter; department?: string; workTypes?: readonly string[]; from?: string; to?: string },
+  options: { query?: string; status?: OrderStatusFilter; department?: string; workTypes?: readonly string[]; from?: string; to?: string; receivedMonth?: { from: string; to: string } },
 ): Promise<Prisma.OrderWhereInput> {
   const status = options.status ?? "all";
   const range = options.from && options.to && isValidDateString(options.from) && isValidDateString(options.to) ? { from: options.from, to: options.to } : undefined;
@@ -1197,6 +1197,8 @@ export async function orderListFilter(
       orderSearchWhere(options.query ?? "", hasPermission(actor, "customers:view-contact")),
       orderScope(actor, { includeArchived: status === "archived" }),
       itemFilter(options.department, options.workTypes),
+      // Shared month selector: orders RECEIVED in that calendar month.
+      options.receivedMonth ? { receivedDate: { gte: dateFromString(options.receivedMonth.from), lte: dateFromString(options.receivedMonth.to) } } : {},
     ],
   };
 }
@@ -1204,7 +1206,7 @@ export async function orderListFilter(
 export async function listOrders(
   db: DbClient,
   actor: Actor,
-  options: { query?: string; status?: OrderStatusFilter; sort?: OrderSort; page?: number; department?: string; workTypes?: readonly string[]; from?: string; to?: string },
+  options: { query?: string; status?: OrderStatusFilter; sort?: OrderSort; page?: number; department?: string; workTypes?: readonly string[]; from?: string; to?: string; receivedMonth?: { from: string; to: string } },
 ): Promise<{ items: OrderSummary[]; total: number; page: number; pageCount: number }> {
   // Removed orders are listed for the owner only.
   if (options.status === "archived") assertPermission(actor, "orders:archive");
@@ -1670,9 +1672,19 @@ const ACTION_PERMISSION = { production: "production:record", delivery: "deliveri
 export async function listOrdersForAction(db: DbClient, actor: Actor, action: OrderAction, query: string) {
   assertPermission(actor, "orders:view");
   assertPermission(actor, ACTION_PERMISSION[action]);
+  // Collection is independent of production, delivery and cost closing: every
+  // non-cancelled order still owing money stays listed until it is fully paid.
+  const statusWhere: Prisma.OrderWhereInput = action === "payment" ? { status: { not: "CANCELLED" }, archivedAt: null } : { status: { in: [...OPEN_ORDER_STATUSES] } };
   const where: Prisma.OrderWhereInput = {
-    AND: [{ status: { in: [...OPEN_ORDER_STATUSES] } }, orderListWhere(query, hasPermission(actor, "customers:view-contact")), orderScope(actor)],
+    AND: [statusWhere, orderListWhere(query, hasPermission(actor, "customers:view-contact")), orderScope(actor)],
   };
+  if (action === "payment" && canSeeOrderPrices(actor)) {
+    // Filter on the real outstanding balance BEFORE limiting, so a settled order can't hide an owing one.
+    const all = await db.order.findMany({ where, select: { id: true, totalPrice: true } });
+    const paidAll = await paidByOrderIds(db, all.map((r) => r.id));
+    const owing = all.filter((r) => toCents(r.totalPrice) - (paidAll.get(r.id) ?? 0n) > 0n).map((r) => r.id);
+    where.AND = [...(where.AND as Prisma.OrderWhereInput[]), { id: { in: owing } }];
+  }
   const rows = await db.order.findMany({
     where,
     orderBy: [{ deliveryDate: "asc" }, { number: "asc" }],

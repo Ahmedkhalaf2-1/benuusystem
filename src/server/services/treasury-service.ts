@@ -361,6 +361,9 @@ export type LedgerEntry = {
   recordedBy: string;
   notes: string | null;
   movementId: string | null;
+  /** Phase 2: payment method (payments only) and the department the money belongs to, where known. */
+  method?: string | null;
+  department?: string | null;
 };
 
 /**
@@ -405,11 +408,12 @@ export async function loadEntries(db: DbClient, accounts: AccountRow[], to: stri
         createdAt: true,
         notes: true,
         workerPaymentType: true,
+        method: true,
         recordedBy: { select: { name: true } },
-        orderCost: { select: { description: true, orderId: true, order: { select: { number: true } } } },
+        orderCost: { select: { description: true, orderId: true, order: { select: { number: true } }, department: { select: { name: true } } } },
         expense: { select: { id: true, description: true } },
         worker: { select: { id: true, name: true } },
-        procurement: { select: { product: { select: { name: true } }, supplier: { select: { id: true, name: true } } } },
+        procurement: { select: { id: true, product: { select: { id: true, name: true } }, supplier: { select: { id: true, name: true } }, department: { select: { name: true } } } },
       },
     }),
     db.treasuryMovement.findMany({ where: { voidedAt: null, movementDate: { lte: toDate } }, include: { recordedBy: { select: { name: true } } } }),
@@ -443,6 +447,7 @@ export async function loadEntries(db: DbClient, accounts: AccountRow[], to: stri
       recordedBy: p.recordedBy.name,
       notes: p.notes,
       movementId: null,
+      method: p.method,
     });
   }
   for (const p of outgoing) {
@@ -456,8 +461,10 @@ export async function loadEntries(db: DbClient, accounts: AccountRow[], to: stri
         : p.procurement
           ? `مشتريات مخزن: ${p.procurement.product.name}${p.procurement.supplier ? ` — ${p.procurement.supplier.name}` : ""}`
           : `تكلفة أوردر #${String(p.orderCost?.order.number ?? 0).padStart(4, "0")}: ${p.orderCost?.description ?? ""}`;
-    const href = p.worker ? `/workers/${p.worker.id}` : p.expense ? `/expenses/${p.expense.id}` : p.orderCost ? `/orders/${p.orderCost.orderId}` : p.procurement?.supplier ? `/suppliers/${p.procurement.supplier.id}` : null;
-    out.push({ key: `out:${p.id}`, date, createdAt: p.createdAt, accountId: p.accountId!, otherAccountId: null, kind, moneyIn: 0n, moneyOut: toCents(p.amount), reference, href, recordedBy: p.recordedBy.name, notes: p.notes, movementId: null });
+    // Every row opens its source: a purchase without a supplier opens the product it bought.
+    const href = p.worker ? `/workers/${p.worker.id}` : p.expense ? `/expenses/${p.expense.id}` : p.orderCost ? `/orders/${p.orderCost.orderId}` : p.procurement?.supplier ? `/suppliers/${p.procurement.supplier.id}` : p.procurement ? `/inventory/${p.procurement.product.id}` : null;
+    const department = p.orderCost?.department?.name ?? p.procurement?.department?.name ?? null;
+    out.push({ key: `out:${p.id}`, date, createdAt: p.createdAt, accountId: p.accountId!, otherAccountId: null, kind, moneyIn: 0n, moneyOut: toCents(p.amount), reference, href, recordedBy: p.recordedBy.name, notes: p.notes, movementId: null, method: p.method, department });
   }
   for (const c of customerCredits) {
     const date = dateToString(c.entryDate);

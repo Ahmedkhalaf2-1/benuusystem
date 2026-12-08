@@ -351,18 +351,21 @@ export async function listEquipment(db: DbClient, actor: Actor) {
  * the active products (+ sizes) in that scope; each line snapshots the
  * recorded quantity when it is checked.
  */
-export async function openInventoryCount(db: PrismaClient, actor: Actor, payload: { month: unknown; warehouseId?: unknown }) {
+export async function openInventoryCount(db: PrismaClient, actor: Actor, payload: { month: unknown; warehouseId?: unknown; countDate?: unknown }) {
   assertPermission(actor, "inventory:adjust");
   const month = typeof payload.month === "string" && MONTH_RE.test(payload.month) ? payload.month : null;
   if (!month || month > todayDateString().slice(0, 7)) bad("month", "اختار شهر صحيح");
   const warehouseId = typeof payload.warehouseId === "string" && UUID.test(payload.warehouseId) ? payload.warehouseId : null;
   const scopeKey = warehouseId ?? "all";
+  // The day of the physical count (the month above is the REPORTING month — they are stored apart).
+  const countDate = typeof payload.countDate === "string" && isValidDateString(payload.countDate) ? payload.countDate : todayDateString();
+  if (countDate > todayDateString()) bad("countDate", "تاريخ الجرد مينفعش يكون في المستقبل");
   const existing = await db.inventoryCount.findUnique({ where: { month_scopeKey: { month, scopeKey } }, select: { id: true } });
   if (existing) return { countId: existing.id, created: false };
   try {
     return await db.$transaction(async (tx) => {
       if (warehouseId && !(await tx.warehouse.findUnique({ where: { id: warehouseId }, select: { id: true } }))) bad("warehouseId", "المخزن مش موجود");
-      const count = await tx.inventoryCount.create({ data: { month, warehouseId, scopeKey, createdById: actor.id }, select: { id: true } });
+      const count = await tx.inventoryCount.create({ data: { month, warehouseId, scopeKey, countDate: dateFromString(countDate), createdById: actor.id }, select: { id: true } });
       const products = await tx.productPreset.findMany({ where: { isActive: true, ...(warehouseId ? { warehouseId } : {}) }, select: { id: true, sizes: true } });
       const lines = products.flatMap((p) => (p.sizes.length > 0 ? p.sizes : [""]).map((size) => ({ countId: count.id, productId: p.id, sizeLabel: size })));
       if (lines.length > 0) await tx.inventoryCountLine.createMany({ data: lines });
@@ -421,9 +424,12 @@ export async function checkCountLine(db: PrismaClient, actor: Actor, payload: un
  * moving average, dated today) referenced from the line. A second approval —
  * a retry, a reopened screen — finds the reference and changes nothing.
  */
-export async function adjustCountLine(db: PrismaClient, actor: Actor, payload: { lineId: unknown }) {
+export async function adjustCountLine(db: PrismaClient, actor: Actor, payload: { lineId: unknown; postingDate?: unknown }) {
   assertPermission(actor, "inventory:adjust");
   const lineId = typeof payload.lineId === "string" ? payload.lineId : "";
+  // Posting date of the adjustment (default today); a closed accounting month is refused by the ledger.
+  const postingDate = typeof payload.postingDate === "string" && isValidDateString(payload.postingDate) ? payload.postingDate : todayDateString();
+  if (postingDate > todayDateString()) bad("postingDate", "تاريخ التسوية مينفعش يكون في المستقبل");
   return db.$transaction(async (tx) => {
     const line = await lockLine(tx, lineId);
     if (line.adjustmentId) return { movementId: line.adjustmentId, created: false };
@@ -435,12 +441,12 @@ export async function adjustCountLine(db: PrismaClient, actor: Actor, payload: {
       size: line.sizeLabel,
       type: "ADJUSTMENT",
       quantity: diff,
-      date: todayDateString(),
+      date: postingDate,
       idempotencyKey: derivedKey(line.id, "count-adjustment"),
       sourceRef: `count-line:${line.id}`,
       notes: `جرد ${line.count.month}: ${diff < 0n ? "عجز" : "زيادة"} — ${line.reason ?? ""}`.trim(),
     });
-    await tx.inventoryCountLine.update({ where: { id: line.id }, data: { adjustmentId: mv.id, adjustedAt: new Date() } });
+    await tx.inventoryCountLine.update({ where: { id: line.id }, data: { adjustmentId: mv.id, adjustedAt: new Date(), postingDate: dateFromString(postingDate), approvedById: actor.id } });
     return { movementId: mv.id, created: true };
   });
 }
@@ -486,6 +492,7 @@ export async function getInventoryCount(db: DbClient, actor: Actor, countId: str
   return {
     id: c.id,
     month: c.month,
+    countDate: c.countDate ? dateToString(c.countDate) : null,
     warehouse: c.warehouse?.name ?? "كل المخازن",
     status: c.status,
     lines: c.lines.map((l) => {
@@ -507,6 +514,7 @@ export async function getInventoryCount(db: DbClient, actor: Actor, countId: str
         reason: l.reason,
         notes: l.notes,
         adjusted: l.adjustmentId !== null,
+        postingDate: l.postingDate ? dateToString(l.postingDate) : null,
       };
     }),
   };

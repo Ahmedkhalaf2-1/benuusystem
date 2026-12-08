@@ -222,7 +222,7 @@ export async function openCountAction(f: FormData) {
   const user = await requireUser();
   let id = "";
   const failure = await toActionResult(async () => {
-    id = (await openInventoryCount(prisma, user, { month: f.get("month"), warehouseId: f.get("warehouseId") || undefined })).countId;
+    id = (await openInventoryCount(prisma, user, { month: f.get("month"), warehouseId: f.get("warehouseId") || undefined, countDate: f.get("countDate") || undefined })).countId;
   });
   if (failure) redirect(`/inventory/counts?error=${encodeURIComponent(failure.message ?? "")}`);
   redirect(`/inventory/counts/${id}`);
@@ -241,9 +241,9 @@ export async function checkCountLineAction(input: { countId: string; lineId: str
   return { ok: true, difference };
 }
 
-export async function adjustCountLineAction(input: { countId: string; lineId: string }): Promise<CountLineResult> {
+export async function adjustCountLineAction(input: { countId: string; lineId: string; postingDate?: string }): Promise<CountLineResult> {
   const user = await requireUser();
-  const failure = await toActionResult(() => adjustCountLine(prisma, user, { lineId: input.lineId }));
+  const failure = await toActionResult(() => adjustCountLine(prisma, user, { lineId: input.lineId, postingDate: input.postingDate }));
   if (failure) return failure;
   revalidatePath(`/inventory/counts/${input.countId}`);
   revalidatePath("/inventory");

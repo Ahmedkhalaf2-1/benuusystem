@@ -10,6 +10,10 @@ import { hasPermission } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
 import { formatNumber } from "@/lib/numbers";
 import { listCustomers } from "@/server/services/customer-service";
+import { customerStats } from "@/server/services/insights-service";
+import { CustomerFigures } from "@/components/customers/customer-figures";
+import { formatMoneyString, toCents } from "@/lib/money";
+import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "العملاء" };
 
@@ -20,6 +24,8 @@ export default async function CustomersPage(props: PageProps<"/customers">) {
   const q = typeof sp.q === "string" ? sp.q.slice(0, 100) : "";
   const page = Math.max(1, Number.parseInt(typeof sp.page === "string" ? sp.page : "1", 10) || 1);
   const result = await listCustomers(prisma, user, { query: q, page });
+  // Lifetime figures over the orders this viewer may see (never per month).
+  const stats = await customerStats(prisma, user, result.items.map((c) => c.id));
   const canManage = hasPermission(user, "customers:manage");
 
   return (
@@ -63,7 +69,14 @@ export default async function CustomersPage(props: PageProps<"/customers">) {
                     {c.phone || canSeePhones ? (c.orderCount !== null ? " · " : "") : null}
                     {c.orderCount !== null && <>{formatNumber(c.orderCount)} أوردر</>}
                   </p>
+                  {stats.get(c.id) && <CustomerFigures s={stats.get(c.id)!} />}
                 </div>
+                {stats.get(c.id)?.outstanding && (
+                  <div className="shrink-0 text-end">
+                    <p className="text-[0.7rem] text-muted-foreground">عليه</p>
+                    <p className={cn("whitespace-nowrap font-bold", toCents(stats.get(c.id)!.outstanding!) > 0n ? "text-amber-ink" : "text-muted-foreground")}>{formatMoneyString(stats.get(c.id)!.outstanding!)}</p>
+                  </div>
+                )}
                 <ChevronLeft className="size-5 text-muted-foreground" aria-hidden="true" />
               </Link>
             </li>

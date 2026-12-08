@@ -10,6 +10,8 @@ import { UserAvatar } from "@/components/layout/user-avatar";
 import { requirePermission } from "@/lib/auth/current-user";
 import { hasPermission } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
+import { customerStats } from "@/server/services/insights-service";
+import { decimalToMilli, formatStock } from "@/lib/inventory/config";
 import { formatDateTimeAr } from "@/lib/dates";
 import { formatMoneyString } from "@/lib/money";
 import { getCustomerDetails } from "@/server/services/customer-service";
@@ -24,6 +26,7 @@ export default async function CustomerPage(props: PageProps<"/customers/[id]">) 
   const { saved } = await props.searchParams;
   const customer = /^[0-9a-f-]{36}$/i.test(id) ? await getCustomerDetails(prisma, user, id) : null;
   if (!customer) notFound();
+  const stats = (await customerStats(prisma, user, [customer.id])).get(customer.id) ?? null;
 
   return (
     <div className="mx-auto max-w-2xl space-y-4">
@@ -92,6 +95,33 @@ export default async function CustomerPage(props: PageProps<"/customers/[id]">) 
           </div>
         </div>
       </section>
+
+      {stats && hasPermission(user, "orders:view") && (
+        <section className="grid gap-3 sm:grid-cols-2" data-testid="customer-summary">
+          {stats.lifetimeValue !== null && (
+            <div className="rounded-2xl border border-line bg-surface p-4">
+              <h2 className="mb-2 text-sm font-semibold">الملخص المالي (كل الفترات)</h2>
+              <dl className="space-y-1 text-sm">
+                <div className="flex justify-between"><dt className="text-graphite">إجمالي قيمة الأوردرات</dt><dd className="tabular font-semibold">{formatMoneyString(stats.lifetimeValue)}</dd></div>
+                <div className="flex justify-between"><dt className="text-graphite">اتحصّل</dt><dd className="tabular font-semibold text-green-ink">{formatMoneyString(stats.paid!)}</dd></div>
+                <div className="flex justify-between"><dt className="text-graphite">الباقي عليه</dt><dd className="tabular font-semibold text-amber-ink">{formatMoneyString(stats.outstanding!)}</dd></div>
+              </dl>
+              {hasPermission(user, "customers:view-balances") && <Link href={`/customers/${customer.id}/account`} className="mt-2 inline-block text-xs font-semibold text-violet">سجل الدفعات والأرصدة الدائنة والمرتجعات ←</Link>}
+            </div>
+          )}
+          <div className="rounded-2xl border border-line bg-surface p-4">
+            <h2 className="mb-2 text-sm font-semibold">ملخص الإنتاج (كل الفترات)</h2>
+            <dl className="space-y-1 text-sm">
+              <div className="flex justify-between"><dt className="text-graphite">عدد الأوردرات</dt><dd className="tabular font-semibold">{stats.orders}</dd></div>
+              <div className="flex justify-between"><dt className="text-graphite">قطع اتنتجت</dt><dd className="tabular font-semibold">{stats.produced.PIECE ? formatStock(decimalToMilli(stats.produced.PIECE), "PIECE") : "—"}</dd></div>
+              <div className="flex justify-between"><dt className="text-graphite">متر اتطبع</dt><dd className="tabular font-semibold">{stats.produced.LINEAR_METER ? formatStock(decimalToMilli(stats.produced.LINEAR_METER), "LINEAR_METER") : "—"}</dd></div>
+              {Object.entries(stats.produced).filter(([u]) => u !== "PIECE" && u !== "LINEAR_METER").map(([u, q]) => (
+                <div key={u} className="flex justify-between"><dt className="text-graphite">كمية أخرى</dt><dd className="tabular font-semibold">{formatStock(decimalToMilli(q), u)}</dd></div>
+              ))}
+            </dl>
+          </div>
+        </section>
+      )}
 
       {hasPermission(user, "documents:customer-financial") && <CustomerDocumentsSection customerId={customer.id} />}
 

@@ -303,11 +303,15 @@ export async function postMovement(tx: DbTransaction, actor: Actor, m: MovementI
  * order's material cost (consumption, its reversal, an item return) is refused
  * until the owner reopens the order's costs («التكاليف»). Never reopened silently.
  */
-export async function assertCostsOpen(tx: DbClient, orderId: string | null | undefined) {
+export async function assertCostsOpen(tx: DbClient, orderId: string | null | undefined, orderGroupId?: string | null) {
   if (!orderId) return;
   const o = await tx.order.findUnique({ where: { id: orderId }, select: { costStatus: true } });
   if (o?.costStatus === "CLOSED") {
     throw new AppError("CONFLICT", "تكاليف الأوردر ده مقفولة — الحركة دي بتغيّر تكلفته. المدير يفتح التكاليف للمراجعة الأول.");
+  }
+  // Phase 2: an item closed on its own is locked the same way.
+  if (orderGroupId && (await tx.orderGroup.findUnique({ where: { id: orderGroupId }, select: { costClosedAt: true } }))?.costClosedAt) {
+    throw new AppError("CONFLICT", "تكاليف البند ده مقفولة — افتحها للمراجعة الأول، أو سجّل تكلفة إضافية على البند.");
   }
 }
 
@@ -582,7 +586,7 @@ export async function consumeMaterial(db: PrismaClient, actor: Actor, payload: u
     }
     if (g.order.status === "CANCELLED") throw new AppError("CONFLICT", "الأوردر ملغي");
     await tx.$queryRaw`SELECT id FROM orders WHERE id = ${g.orderId}::uuid FOR UPDATE`;
-    await assertCostsOpen(tx, g.orderId);
+    await assertCostsOpen(tx, g.orderId, g.id);
     const size = checkSize(await productFor(tx, input.productId), input.size);
     const req = await tx.materialRequirement.findUnique({ where: { orderGroupId_productId_sizeLabel: { orderGroupId: g.id, productId: input.productId, sizeLabel: size } } });
     const reserved = req && req.status === "OPEN" ? decimalToMilli(req.reserved) : 0n;

@@ -20,6 +20,7 @@ type Line = {
   reason: string | null;
   notes: string | null;
   adjusted: boolean;
+  postingDate?: string | null;
 };
 
 const fmt = (v: string, unit: string) => formatStock(decimalToMilli(v), unit);
@@ -29,7 +30,9 @@ const fmt = (v: string, unit: string) => formatStock(decimalToMilli(v), unit);
  * «اتعد» and jumps to the next one. «عجز / زيادة» opens the reason. Approving a
  * difference posts ONE adjustment (the server refuses a second one).
  */
-export function CountSheet({ count, canCount, canAdjust }: { count: { id: string; status: string; lines: Line[] }; canCount: boolean; canAdjust: boolean }) {
+export function CountSheet({ count, canCount, canAdjust, today }: { count: { id: string; status: string; lines: Line[] }; canCount: boolean; canAdjust: boolean; today: string }) {
+  /** Business date the approved adjustments are posted on (a closed month is refused by the server). */
+  const [postingDate, setPostingDate] = useState(today);
   const [values, setValues] = useState<Record<string, string>>({});
   const [shortage, setShortage] = useState<string | null>(null);
   const [reason, setReason] = useState<Record<string, string>>({});
@@ -65,7 +68,7 @@ export function CountSheet({ count, canCount, canAdjust }: { count: { id: string
   function adjust(line: Line) {
     setBusy(line.id);
     start(async () => {
-      const r = await adjustCountLineAction({ countId: count.id, lineId: line.id });
+      const r = await adjustCountLineAction({ countId: count.id, lineId: line.id, postingDate });
       setBusy(null);
       if (!r.ok) setErrors((e) => ({ ...e, [line.id]: r.message ?? "" }));
     });
@@ -140,6 +143,12 @@ export function CountSheet({ count, canCount, canAdjust }: { count: { id: string
         <h2 id="done-h" className="mb-2 font-display font-semibold">
           اتعد <span className="tabular text-graphite">({done.length})</span>
         </h2>
+        {canAdjust && (
+          <label className="mb-2 flex items-center gap-2 text-sm">
+            تاريخ ترحيل التسويات
+            <input type="date" value={postingDate} max={today} onChange={(e) => setPostingDate(e.target.value)} className="h-9 rounded-xl border border-line bg-surface px-2" />
+          </label>
+        )}
         <div className="overflow-x-auto rounded-2xl border border-line bg-surface">
           <table className="w-full min-w-[40rem] text-sm" data-testid="count-done">
             <thead className="bg-well text-xs text-graphite">
@@ -174,7 +183,7 @@ export function CountSheet({ count, canCount, canAdjust }: { count: { id: string
                     <td>
                       {diff !== 0n &&
                         (l.adjusted ? (
-                          <span className="text-xs font-semibold text-success-ink">اتسوّى في المخزن</span>
+                          <span className="text-xs font-semibold text-success-ink">اتسوّى في المخزن{l.postingDate && ` (${l.postingDate})`}</span>
                         ) : (
                           canAdjust && (
                             <button type="button" disabled={busy === l.id} onClick={() => adjust(l)} className="h-9 rounded-xl bg-brand-solid px-3 text-xs font-semibold text-white disabled:opacity-50">

@@ -90,6 +90,9 @@ model User {
   costRevisions              OrderCostRevision[]      @relation("CostRevisionBy")
   workKindSettings           WorkKindSetting[]        @relation("WorkKindSettingBy")
   presetsCreated             ProductPreset[]          @relation("PresetCreatedBy")
+  itemCostsClosed            OrderGroup[]             @relation("ItemCostClosedBy")
+  excessRecorded             ProductionExcess[]       @relation("ExcessRecordedBy")
+  countLinesApproved         InventoryCountLine[]     @relation("InventoryCountLineApprovedBy")
   equipmentCreated           EquipmentUnit[]          @relation("EquipmentCreatedBy")
   inventoryCountsCreated     InventoryCount[]         @relation("InventoryCountBy")
   inventoryCountLinesChecked InventoryCountLine[]     @relation("InventoryCountLineBy")
@@ -420,6 +423,12 @@ model OrderGroup {
   workLogs           WorkerWorkLog[]
   stageProgress      ProductionStageProgress[]
   ready              ProductionReady[]
+  excess             ProductionExcess[]
+  /// Phase 2: item-level cost closing («قفل تكاليف البند»).
+  costClosedAt       DateTime?                 @map("cost_closed_at") @db.Timestamptz(3)
+  costClosedById     String?                   @map("cost_closed_by_id") @db.Uuid
+  costZeroConfirmed  Boolean                   @default(false) @map("cost_zero_confirmed")
+  costClosedBy       User?                     @relation("ItemCostClosedBy", fields: [costClosedById], references: [id], onDelete: Restrict)
   deliveries         Delivery[]
   placements         OrderItemPlacement[]
   designLinks        OrderDesignLink[]
@@ -2227,6 +2236,8 @@ model InventoryCount {
   warehouseId String?   @map("warehouse_id") @db.Uuid
   /// warehouse id or "all" — one report per month and scope.
   scopeKey    String    @map("scope_key") @db.VarChar(60)
+  /// Phase 2: the day the goods were physically counted (the month above is the reporting month).
+  countDate   DateTime? @map("count_date") @db.Date
   status      String    @default("OPEN") @db.VarChar(20)
   notes       String?   @db.VarChar(500)
   createdById String    @map("created_by_id") @db.Uuid
@@ -2257,6 +2268,10 @@ model InventoryCountLine {
   notes        String?   @db.VarChar(500)
   adjustmentId String?   @unique @map("adjustment_id") @db.Uuid
   adjustedAt   DateTime? @map("adjusted_at") @db.Timestamptz(3)
+  /// Phase 2: business date the approved adjustment is posted on (must be in an open period).
+  postingDate  DateTime? @map("posting_date") @db.Date
+  approvedById String?   @map("approved_by_id") @db.Uuid
+  approvedBy   User?     @relation("InventoryCountLineApprovedBy", fields: [approvedById], references: [id], onDelete: Restrict)
 
   count     InventoryCount @relation(fields: [countId], references: [id], onDelete: Restrict)
   product   ProductPreset  @relation(fields: [productId], references: [id], onDelete: Restrict)
@@ -2264,4 +2279,27 @@ model InventoryCountLine {
 
   @@unique([countId, productId, sizeLabel])
   @@map("inventory_count_lines")
+}
+
+/// Phase 2: authorized overproduction («إنتاج زيادة») — pieces made beyond the
+/// ordered quantity, recorded apart so they never raise ready, deliverable or
+/// invoiced quantities. Audited; needs production:correct.
+model ProductionExcess {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  orderId        String   @map("order_id") @db.Uuid
+  orderGroupId   String   @map("order_group_id") @db.Uuid
+  placementId    String?  @map("placement_id") @db.Uuid
+  sizeLabel      String?  @map("size_label") @db.VarChar(24)
+  quantity       Int
+  workDate       DateTime @map("work_date") @db.Date
+  reason         String   @db.VarChar(300)
+  idempotencyKey String   @unique @map("idempotency_key") @db.Uuid
+  recordedById   String   @map("recorded_by_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  orderGroup OrderGroup @relation(fields: [orderGroupId], references: [id], onDelete: Restrict)
+  recordedBy User       @relation("ExcessRecordedBy", fields: [recordedById], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@map("production_excess")
 }

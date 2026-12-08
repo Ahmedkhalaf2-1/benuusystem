@@ -3,6 +3,8 @@ import Link from "next/link";
 import { ClipboardList, Plus } from "lucide-react";
 import { OrderCard } from "@/components/orders/order-card";
 import { DepartmentSelect } from "@/components/dashboard/department-select";
+import { MonthPicker } from "@/components/period/month-picker";
+import { currentMonthKey, MONTH_RE, previousMonthKey, resolveMonth } from "@/lib/period/month";
 import { Flash } from "@/components/flash";
 import { PageHeader } from "@/components/page-header";
 import { Pagination } from "@/components/pagination";
@@ -74,7 +76,8 @@ export default async function OrdersPage(props: PageProps<"/orders">) {
   const work = typeof sp.work === "string" && isServiceType(sp.work) ? sp.work : "";
   const usesRange = hasRange && (status === "received" || status === "delivered");
 
-  const result = await listOrders(prisma, user, { query: q, status, sort, page, department: department || undefined, workTypes: work ? [work] : undefined, ...(usesRange ? { from, to } : {}) });
+  const month = typeof sp.month === "string" && MONTH_RE.test(sp.month) ? resolveMonth(sp.month) : null;
+  const result = await listOrders(prisma, user, { query: q, status, sort, page, department: department || undefined, workTypes: work ? [work] : undefined, ...(usesRange ? { from, to } : {}), ...(month ? { receivedMonth: month } : {}) });
   const canCreate = hasPermission(user, "orders:create");
   const showMoney = hasPermission(user, "orders:view-prices");
   // The invoice items of the listed orders (same wording as the order form: service × quantity · department).
@@ -90,7 +93,7 @@ export default async function OrdersPage(props: PageProps<"/orders">) {
   const departmentOptions = [{ value: "", label: "كل الأقسام" }, ...DEPARTMENT_KINDS.map((k) => ({ value: k, label: DEPARTMENT_KIND_LABELS[k].ar })), ...deptRows.map((d) => ({ value: d.id, label: `${d.name} (قديم)` }))];
 
   const linkWith = (patch: Record<string, string>) => {
-    const params = new URLSearchParams({ ...(q ? { q } : {}), status, sort, ...(department ? { department } : {}), ...(work ? { work } : {}), ...(usesRange ? { from, to } : {}), ...patch });
+    const params = new URLSearchParams({ ...(q ? { q } : {}), status, sort, ...(department ? { department } : {}), ...(work ? { work } : {}), ...(usesRange ? { from, to } : {}), ...(month ? { month: month.key } : {}), ...patch });
     if (params.get("status") === "all") params.delete("status");
     if (!params.get("department")) params.delete("department");
     if (!params.get("work")) params.delete("work");
@@ -103,7 +106,7 @@ export default async function OrdersPage(props: PageProps<"/orders">) {
     return qs ? `/orders?${qs}` : "/orders";
   };
 
-  const filtered = q !== "" || status !== "all" || department !== "" || work !== "";
+  const filtered = q !== "" || status !== "all" || department !== "" || work !== "" || month !== null;
 
   return (
     <div>
@@ -131,8 +134,9 @@ export default async function OrdersPage(props: PageProps<"/orders">) {
           action="/orders"
           defaultValue={q}
           placeholder="دوّر برقم الأوردر أو اسم العميل أو الموبايل"
-          hidden={{ status: status === "all" ? undefined : status, sort: sort === "newest" ? undefined : sort, department: department || undefined, work: work || undefined, from: usesRange ? from : undefined, to: usesRange ? to : undefined }}
+          hidden={{ month: month?.key, status: status === "all" ? undefined : status, sort: sort === "newest" ? undefined : sort, department: department || undefined, work: work || undefined, from: usesRange ? from : undefined, to: usesRange ? to : undefined }}
         />
+        <MonthPicker value={month?.key ?? ""} current={currentMonthKey()} previous={previousMonthKey()} allowAll />
         <DepartmentSelect value={department} options={departmentOptions.map((d) => ({ key: d.value, label: d.label, href: linkWith({ department: d.value, work: "", page: "1" }) }))} />
         {(usesRange || work || (department && !isDepartmentKind(department) && !deptRows.some((d) => d.id === department))) && (
           <p className="flex flex-wrap items-center gap-2 rounded-2xl bg-brand-soft px-3 py-2 text-sm text-brand-ink" data-testid="active-drilldown">
@@ -233,7 +237,7 @@ export default async function OrdersPage(props: PageProps<"/orders">) {
             page={result.page}
             pageCount={result.pageCount}
             basePath="/orders"
-            params={{ q: q || undefined, status: status === "all" ? undefined : status, sort: sort === "newest" ? undefined : sort, department: department || undefined, work: work || undefined, from: usesRange ? from : undefined, to: usesRange ? to : undefined }}
+            params={{ month: month?.key, q: q || undefined, status: status === "all" ? undefined : status, sort: sort === "newest" ? undefined : sort, department: department || undefined, work: work || undefined, from: usesRange ? from : undefined, to: usesRange ? to : undefined }}
           />
         </>
       )}

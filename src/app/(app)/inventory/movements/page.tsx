@@ -8,6 +8,8 @@ import { hasPermission } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
 import { MOVEMENT_LABELS, MOVEMENT_TYPES } from "@/lib/inventory/config";
 import { cn } from "@/lib/utils";
+import { MonthPicker } from "@/components/period/month-picker";
+import { currentMonthKey, MONTH_RE, previousMonthKey, resolveMonth } from "@/lib/period/month";
 import { listMovements } from "@/server/services/inventory-service";
 
 export const metadata: Metadata = { title: "حركات المخزن" };
@@ -17,13 +19,17 @@ export default async function MovementsPage(props: PageProps<"/inventory/movemen
   const user = await requirePermission("inventory:view");
   const sp = await props.searchParams;
   const str = (k: string) => (typeof sp[k] === "string" ? (sp[k] as string) : "");
-  const filters = { productId: str("productId"), type: str("type"), orderId: str("orderId"), from: str("from"), to: str("to") };
+  // Shared month selector: ?month=YYYY-MM is the whole calendar month (movement business date).
+  const month = MONTH_RE.test(str("month")) ? resolveMonth(str("month")) : null;
+  const filters = { productId: str("productId"), type: str("type"), orderId: str("orderId"), from: month ? "" : str("from"), to: month ? "" : str("to"), month: month?.key ?? "" };
   const page = Math.max(1, Number(str("page") || "1") || 1);
-  const result = await listMovements(prisma, user, { ...filters, page });
+  const result = await listMovements(prisma, user, { ...filters, ...(month ? { from: month.from, to: month.to } : {}), page });
   const link = (patch: Record<string, string>) => `/inventory/movements?${new URLSearchParams(Object.fromEntries(Object.entries({ ...filters, ...patch }).filter(([, v]) => v)))}`;
   return (
     <div className="mx-auto max-w-4xl space-y-4">
       <PageHeader title="حركات المخزن" subtitle={`${result.total} حركة`} backHref="/inventory" backLabel="المخزن" />
+      <MonthPicker value={month?.key ?? ""} current={currentMonthKey()} previous={previousMonthKey()} allowAll />
+      <p className="text-xs text-graphite">الحركات حسب تاريخها في الفترة — الرصيد الحالي في صفحة المخزن.</p>
       <form action="/inventory/movements" className="flex flex-wrap items-end gap-2">
         {filters.productId && <input type="hidden" name="productId" value={filters.productId} />}
         {filters.type && <input type="hidden" name="type" value={filters.type} />}

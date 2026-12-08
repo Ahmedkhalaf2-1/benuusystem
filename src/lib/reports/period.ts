@@ -6,12 +6,18 @@ import { isValidDateString, monthRange, previousMonthRange, todayDateString } fr
  * is simply an inclusive range of those dates: from ≤ date ≤ to. "Today" is
  * Cairo's today (see todayDateString). No timestamps are compared.
  */
-export type Period = { kind: "this" | "last" | "custom"; from: string; to: string };
+export type Period = { kind: "this" | "last" | "month" | "custom"; from: string; to: string };
 
 export function parsePeriod(sp: Record<string, string | string[] | undefined>, today = todayDateString()): Period {
   const str = (v: unknown) => (typeof v === "string" ? v : "");
   const kind = str(sp.period);
   if (kind === "last") return { kind: "last", ...previousMonthRange(today) };
+  // Phase 2: a whole calendar month (shared month selector), never in the future.
+  const month = str(sp.month);
+  if (/^\d{4}-(0[1-9]|1[0-2])$/.test(month) && month <= today.slice(0, 7)) {
+    if (month === today.slice(0, 7)) return { kind: "this", ...monthRange(today) };
+    return { kind: "month", ...monthRange(`${month}-01`) };
+  }
   if (kind === "custom") {
     const from = str(sp.from);
     const to = str(sp.to);
@@ -24,6 +30,7 @@ export function parsePeriod(sp: Record<string, string | string[] | undefined>, t
 export function periodParams(p: Period): Record<string, string> {
   if (p.kind === "this") return {};
   if (p.kind === "last") return { period: "last" };
+  if (p.kind === "month") return { month: p.from.slice(0, 7) };
   return { period: "custom", from: p.from, to: p.to };
 }
 

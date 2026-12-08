@@ -4,7 +4,8 @@ import { ChevronLeft, Download, FileSpreadsheet } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { requireUser } from "@/lib/auth/current-user";
 import { hasPermission, type Permission } from "@/lib/auth/permissions";
-import { monthRange, todayDateString } from "@/lib/dates";
+import { MonthPicker } from "@/components/period/month-picker";
+import { currentMonthKey, previousMonthKey, resolveMonth } from "@/lib/period/month";
 import { OPERATIONAL_EXPORTS, OPERATIONAL_EXPORT_LABELS } from "@/server/services/operational-export-service";
 
 export const metadata: Metadata = { title: "التقارير والتصدير" };
@@ -30,12 +31,15 @@ const SCREENS: { label: string; href: string; hint: string; any: Permission[] }[
   { label: "كشف حساب مورد", href: "/suppliers", hint: "افتح المورد ← كشف الحساب — CSV", any: ["suppliers:view-balances"] },
 ];
 
-export default async function ReportsPage() {
+export default async function ReportsPage(props: PageProps<"/reports">) {
   const user = await requireUser();
   const can = (any: Permission[]) => any.some((p) => hasPermission(user, p));
   const screens = SCREENS.filter((s) => can(s.any));
   const exports = OPERATIONAL_EXPORTS.filter((k) => hasPermission(user, OPERATIONAL_EXPORT_LABELS[k].permission));
-  const month = monthRange(todayDateString());
+  // Shared month selector: production, deliveries, purchases and movements exports default to that calendar month.
+  const sp = await props.searchParams;
+  const picked = resolveMonth(typeof sp.month === "string" ? sp.month : null);
+  const month = { from: picked.from, to: picked.to };
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
@@ -65,6 +69,7 @@ export default async function ReportsPage() {
       {exports.length > 0 && (
         <section aria-labelledby="exports-h" className="space-y-2">
           <h2 id="exports-h" className="font-display text-[1.1rem] font-semibold">ملفات CSV للتشغيل</h2>
+          <MonthPicker value={picked.key} current={currentMonthKey()} previous={previousMonthKey()} />
           <p className="text-xs text-graphite">الملف بيتفتح في Excel بالعربي. الكميات بوحدتها، والتواريخ بتاريخ القاهرة، والفلوس بالقرش. الأعمدة المالية بتظهر بس لو حسابك يشوفها.</p>
           <ul className="grid gap-3 sm:grid-cols-2">
             {exports.map((k) => {
@@ -81,11 +86,11 @@ export default async function ReportsPage() {
                       <>
                         <label className="flex flex-col gap-1">
                           <span className="text-xs text-graphite">من</span>
-                          <input type="date" name="from" defaultValue={month.from} required className="h-10 rounded-xl border border-line bg-surface px-2" />
+                          <input key={month.from} type="date" name="from" defaultValue={month.from} required className="h-10 rounded-xl border border-line bg-surface px-2" />
                         </label>
                         <label className="flex flex-col gap-1">
                           <span className="text-xs text-graphite">إلى</span>
-                          <input type="date" name="to" defaultValue={month.to} required className="h-10 rounded-xl border border-line bg-surface px-2" />
+                          <input key={month.to} type="date" name="to" defaultValue={month.to} required className="h-10 rounded-xl border border-line bg-surface px-2" />
                         </label>
                       </>
                     )}

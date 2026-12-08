@@ -17,6 +17,13 @@ import { formatMoneyString, toCents } from "@/lib/money";
 import { formatOrderNumber, PAYMENT_METHOD_LABELS } from "@/lib/orders/labels";
 import { cn } from "@/lib/utils";
 import { getSupplierDetails } from "@/server/services/supplier-service";
+import { supplierStats } from "@/server/services/insights-service";
+import { listAccountOptions } from "@/server/services/treasury-service";
+import { paySupplierAction } from "@/app/(app)/accounts/finance-actions";
+import { AttachmentInput } from "@/components/finance/attachment-input";
+import { MoneyMoveFields } from "@/components/finance/money-move-fields";
+import { ActionForm, Inline, inputClass } from "@/components/inventory/action-form";
+import { decimalToMilli, formatStock } from "@/lib/inventory/config";
 import { getMaterialConsumption } from "@/server/services/material-report-service";
 import { Input } from "@/components/ui/input";
 import { isValidDateString, monthRange, todayDateString } from "@/lib/dates";
@@ -45,6 +52,10 @@ export default async function SupplierPage(props: PageProps<"/suppliers/[id]">) 
   const consumption = hasPermission(user, "costs:view") && from <= to ? await getMaterialConsumption(prisma, user, { from, to, supplierId: supplier.id }) : null;
 
   const canPay = hasPermission(user, "payables:pay");
+  const [stats, accounts] = await Promise.all([
+    supplierStats(prisma, [supplier.id]).then((m) => m.get(supplier.id) ?? null),
+    canPay ? listAccountOptions(prisma, user) : Promise.resolve([]),
+  ]);
   const canVoid = hasPermission(user, "finance:void");
   const unpaid = supplier.purchases.filter((p) => !p.voided && toCents(p.remaining) > 0n);
 
@@ -72,6 +83,48 @@ export default async function SupplierPage(props: PageProps<"/suppliers/[id]">) 
           )
         }
       />
+
+      {stats && (
+        <section className="space-y-2 rounded-2xl border border-line bg-surface p-4" data-testid="supplier-progress">
+          <div className="flex items-baseline justify-between gap-2 text-sm">
+            <span className="font-semibold">نسبة السداد</span>
+            <span className="tabular font-display text-lg font-semibold">{stats.settledPercent === null ? "—" : `${stats.settledPercent}%`}</span>
+          </div>
+          <div className="h-3 overflow-hidden rounded-full bg-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={stats.settledPercent ?? 0} aria-label="نسبة السداد">
+            <span className="block h-full rounded-full bg-success-solid" style={{ width: `${stats.settledPercent ?? 0}%` }} />
+          </div>
+          <dl className="grid grid-cols-3 gap-2 text-center text-xs">
+            <div><dt className="text-graphite">إجمالي المستحقات</dt><dd className="tabular font-semibold">{formatMoneyString(stats.obligations)}</dd></div>
+            <div><dt className="text-graphite">اتدفع</dt><dd className="tabular font-semibold text-green-ink">{formatMoneyString(stats.paid)}</dd></div>
+            <div><dt className="text-graphite">الباقي</dt><dd className="tabular font-semibold text-amber-ink">{formatMoneyString(stats.outstanding)}</dd></div>
+          </dl>
+          {stats.settledPercent === null && <p className="text-xs text-graphite">مفيش مستحقات على المورد ده لسه.</p>}
+          {Object.keys(stats.supplied).length > 0 && (
+            <p className="text-xs text-graphite">
+              اتورد منه:{" "}
+              {Object.entries(stats.supplied).map(([u, q]) => (
+                <b key={u} className="tabular ms-1 text-ink">{formatStock(decimalToMilli(q), u)}</b>
+              ))}
+            </p>
+          )}
+        </section>
+      )}
+      {canPay && stats && toCents(stats.outstanding) > 0n && (
+        <details className="rounded-2xl border-2 border-violet/40 bg-surface" data-testid="pay-supplier">
+          <summary className="flex min-h-14 cursor-pointer list-none items-center justify-center gap-2 font-display text-lg font-semibold text-violet [&::-webkit-details-marker]:hidden">دفع دفعة</summary>
+          <div className="px-4 pb-4">
+            <ActionForm action={paySupplierAction} submitLabel="سجّل الدفعة" successText="اتسجلت الدفعة ✓">
+              <input type="hidden" name="supplierId" value={supplier.id} />
+              <Inline label="المبلغ" hint={`المستحق ${formatMoneyString(stats.outstanding)} — بيتوزع على الأقدم الأول`}>
+                <input name="amount" inputMode="decimal" dir="ltr" required className={`${inputClass} text-left`} />
+              </Inline>
+              <MoneyMoveFields accounts={accounts} />
+              <AttachmentInput kind="PAYMENT_PROOF" />
+              <Inline label="ملاحظات"><input name="notes" maxLength={500} className={inputClass} /></Inline>
+            </ActionForm>
+          </div>
+        </details>
+      )}
 
       <Link href={`/suppliers/${supplier.id}/account`} className="flex min-h-12 items-center justify-between rounded-2xl border border-line bg-surface px-4 font-semibold hover:bg-well" data-testid="supplier-account-link">
         حساب المورد (مشتريات المخزن + الخدمات) والدفع
