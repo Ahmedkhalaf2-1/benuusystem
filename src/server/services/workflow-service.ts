@@ -124,6 +124,111 @@ export async function changeStage(db: PrismaClient, actor: Actor, payload: unkno
   });
 }
 
+const advanceSchema = z.object({
+  stageId: z.uuid(),
+  expectedVersion: z.number().int().min(0),
+  /** Also mark the chosen stage itself as finished (the last stage of the timeline). */
+  complete: z.boolean().default(false),
+  notes: z.string().trim().max(500).optional().transform((v) => v || undefined),
+  /** The user saw the missing-material warning and chose to continue. */
+  confirmMissingMaterial: z.boolean().default(false),
+});
+
+export type MissingMaterial = { productId: string; name: string; unit: string; size: string; missing: string };
+export type AdvanceResult = { changed: number; needsConfirmation?: false } | { changed: 0; needsConfirmation: true; missing: MissingMaterial[] };
+
+/**
+ * «شريط المراحل»: jump an item's workflow to the stage it actually reached.
+ *  - Forward: every earlier stage that isn't finished is completed (who / when
+ *    recorded, one history event each) and the chosen stage becomes the current
+ *    one («شغالة»), or finished when `complete`. Nothing is skipped silently:
+ *    each stage gets its own event and audit entry.
+ *  - Backward (choosing an earlier stage) reopens it and puts the later ones
+ *    back to «لسه»; it needs «تصحيح الإنتاج» (production:correct).
+ *  - Materials: when the item still needs material that is neither held for it
+ *    nor free in the warehouse, nothing changes until the user confirms (or
+ *    registers the purchase). Advancing never moves stock — consumption stays a
+ *    separate, once-only record, so costs are never counted twice.
+ * Optimistic: the chosen stage's version must match the screen.
+ */
+export async function advanceToStage(db: PrismaClient, actor: Actor, payload: unknown, scope?: { departmentId: string }): Promise<AdvanceResult> {
+  const parsed = advanceSchema.safeParse(payload);
+  if (!parsed.success) throw new AppError("VALIDATION_ERROR", "البيانات المرسلة غير صحيحة");
+  const input = parsed.data;
+  if (scope) await requireDepartment(db, actor, scope.departmentId, "record");
+  else assertPermission(actor, "production:record");
+
+  return db.$transaction(async (tx) => {
+    const stage = await tx.itemWorkflowStage.findUnique({ where: { id: input.stageId }, include: { orderGroup: { select: { id: true, orderId: true, departmentId: true, serviceType: true, order: { select: { status: true, archivedAt: true, hiddenFromDepartments: true } } } } } });
+    if (!stage || stage.orderGroup.order.archivedAt) throw new AppError("NOT_FOUND", "المرحلة مش موجودة");
+    if (scope) {
+      const grant = await requireDepartment(tx, actor, scope.departmentId, "record");
+      if (!itemInGrant(stage.orderGroup, grant) || (stage.orderGroup.order.hiddenFromDepartments && !grant.includeHidden)) throw new AppError("NOT_FOUND", "المرحلة مش موجودة");
+    } else if (!(await canAccessOrder(tx, actor, stage.orderGroup.orderId))) {
+      throw new AppError("NOT_FOUND", "المرحلة مش موجودة");
+    }
+    await tx.$queryRaw`SELECT id FROM orders WHERE id = ${stage.orderGroup.orderId}::uuid FOR UPDATE`;
+    if (stage.orderGroup.order.status === "CANCELLED") throw new AppError("CONFLICT", "الأوردر ملغي");
+    const all = await tx.itemWorkflowStage.findMany({ where: { orderGroupId: stage.orderGroupId }, orderBy: { position: "asc" } });
+    const target = all.find((x) => x.id === stage.id)!;
+    if (target.version !== input.expectedVersion) throw new AppError("CONFLICT", "المرحلة اتغيرت من حد تاني — افتح الصفحة من جديد");
+    const current = all.find((x) => x.status !== "COMPLETED");
+    const backward = target.status === "COMPLETED" || (current !== undefined && target.position < current.position);
+    if (backward) assertPermission(actor, "production:correct");
+
+    if (!backward && !input.confirmMissingMaterial) {
+      const missing = await missingMaterials(tx, stage.orderGroupId);
+      if (missing.length > 0) return { changed: 0, needsConfirmation: true, missing };
+    }
+
+    const now = new Date();
+    let changed = 0;
+    const move = async (row: (typeof all)[number], to: StageStatus) => {
+      const from = row.status as StageStatus;
+      if (from === to) return;
+      await tx.itemWorkflowStage.update({
+        where: { id: row.id },
+        data: {
+          status: to,
+          version: { increment: 1 },
+          ...(row.id === target.id && input.notes ? { notes: input.notes } : {}),
+          ...(to !== "PENDING" && !row.startedAt ? { startedAt: now, startedById: actor.id } : {}),
+          ...(to === "COMPLETED" ? { completedAt: now, completedById: actor.id } : { completedAt: null, completedById: null }),
+        },
+      });
+      await tx.itemWorkflowEvent.create({ data: { stageId: row.id, fromStatus: from, toStatus: to, notes: row.id === target.id ? (input.notes ?? null) : "اتقفلت مع التقدّم لمرحلة بعدها", byId: actor.id } });
+      await recordAudit(tx, { userId: actor.id, action: AUDIT_ACTIONS.WORKFLOW_STAGE_CHANGED, entityType: "ItemWorkflowStage", entityId: row.id, metadata: { orderId: stage.orderGroup.orderId, orderGroupId: stage.orderGroupId, stage: row.code, from, to, via: "timeline", targetStage: target.code, departmentId: stage.orderGroup.departmentId, ...(input.confirmMissingMaterial ? { confirmedMissingMaterial: true } : {}) } });
+      changed++;
+    };
+    for (const row of all) {
+      if (row.position < target.position) await move(row, "COMPLETED");
+      else if (row.id === target.id) await move(row, input.complete ? "COMPLETED" : "IN_PROGRESS");
+      else if (backward) await move(row, "PENDING");
+    }
+    return { changed };
+  });
+}
+
+/** Material an item still needs that is neither held for it nor free in stock. */
+export async function missingMaterials(db: DbClient, orderGroupId: string): Promise<MissingMaterial[]> {
+  const reqs = await db.materialRequirement.findMany({
+    where: { orderGroupId, status: "OPEN" },
+    include: { product: { select: { id: true, name: true, unit: true, balances: { select: { sizeLabel: true, onHand: true, reserved: true } } } }, movements: { select: { quantity: true, type: true } } },
+  });
+  const out: MissingMaterial[] = [];
+  for (const r of reqs) {
+    const k = (v: { toString(): string }) => Math.round(Number(v.toString()) * 1000);
+    const consumed = -r.movements.filter((m) => ["CONSUMPTION", "POS_SALE", "REVERSAL", "RETURN"].includes(m.type)).reduce((sum, m) => sum + k(m.quantity), 0);
+    const need = k(r.required) - consumed - k(r.reserved);
+    if (need <= 0) continue;
+    const b = r.product.balances.find((x) => x.sizeLabel === r.sizeLabel);
+    const free = b ? k(b.onHand) - k(b.reserved) : 0;
+    if (free >= need) continue;
+    out.push({ productId: r.product.id, name: r.product.name, unit: r.product.unit, size: r.sizeLabel, missing: ((need - Math.max(0, free)) / 1000).toString() });
+  }
+  return out;
+}
+
 /**
  * «صورة للمرحلة»: one photo or PDF attached to a production stage by whoever
  * may move that stage (same access rule as changeStage). The file is stored

@@ -173,6 +173,10 @@ export async function updateOption(db: PrismaClient, actor: Actor, payload: unkn
         const normalized = normalizeOptionLabel(input.labelAr);
         const dup = await findDuplicate(tx, before.category, before.parentId, normalized, before.id);
         if (dup) fieldError("labelAr", `«${dup.labelAr}» موجود بالفعل`);
+        // Stock is kept per size label: renaming a size that products are stored by would orphan their balances.
+        if (before.category === "SIZE" && (await tx.productPreset.count({ where: { sizes: { has: before.labelAr } } })) > 0) {
+          fieldError("labelAr", "المقاس ده مستخدم في منتجات المخزن — ضيف مقاس جديد وأوقف القديم بدل تغيير اسمه");
+        }
         data.labelAr = input.labelAr;
         data.normalizedLabel = normalized;
       }

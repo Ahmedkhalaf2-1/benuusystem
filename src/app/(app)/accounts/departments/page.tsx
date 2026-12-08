@@ -8,6 +8,7 @@ import { hasPermission } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
 import { dateToString, formatDateAr, isValidDateString, monthRange, todayDateString } from "@/lib/dates";
 import { formatMoneyString, toCents } from "@/lib/money";
+import { purchasesByDepartment } from "@/server/services/operations-inventory-service";
 import { ALLOCATION_METHOD_LABELS, ALLOCATION_METHODS, getAllocationPolicy, getDepartmentProfitability, listUnallocatedExpenses } from "@/server/services/management-accounting-service";
 
 export const metadata: Metadata = { title: "ربحية الأقسام" };
@@ -20,7 +21,7 @@ export default async function DepartmentProfitPage(props: PageProps<"/accounts/d
   const month = monthRange(todayDateString());
   const from = typeof sp.from === "string" && isValidDateString(sp.from) ? sp.from : month.from;
   const to = typeof sp.to === "string" && isValidDateString(sp.to) && sp.to >= from ? sp.to : month.to;
-  const r = await getDepartmentProfitability(prisma, user, { from, to });
+  const [r, purchases] = await Promise.all([getDepartmentProfitability(prisma, user, { from, to }), purchasesByDepartment(prisma, { from, to })]);
   const canAllocate = hasPermission(user, "allocations:configure");
   const [policy, pending, depts] = canAllocate
     ? await Promise.all([getAllocationPolicy(prisma), listUnallocatedExpenses(prisma, { from, to }), prisma.department.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } })])
@@ -75,6 +76,20 @@ export default async function DepartmentProfitPage(props: PageProps<"/accounts/d
           </tbody>
         </table>
       </div>
+      {purchases.size > 0 && (
+        <section className="rounded-2xl border border-line bg-surface p-4 text-sm" data-testid="department-purchases">
+          <h2 className="font-display font-semibold">مشتريات المخزن في الفترة</h2>
+          <p className="mb-2 text-xs text-graphite">رصيد مخزن، مش مصروف تشغيل — بيدخل التكاليف لما الخامة تتستهلك على أوردر (مرة واحدة)، فمش داخل في الأرقام اللي فوق.</p>
+          <ul className="divide-y divide-hairline">
+            {[...purchases.entries()].map(([id, total]) => (
+              <li key={id ?? "none"} className="flex justify-between py-1.5">
+                <span>{r.departments.find((d) => d.departmentId === id)?.name ?? "من غير قسم"}</span>
+                <b className="tabular">{formatMoneyString(total)}</b>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <p className={`rounded-xl p-3 text-sm ${ok ? "bg-success-soft" : "bg-red-soft text-red"}`} data-testid="reconciliation">
         {ok ? "✓ مجموع الأقسام + غير الموزع = إجمالي الشركة (إيراد، تكاليف، مصاريف، صافي)." : "⚠ الأقسام مش مطابقة لإجمالي الشركة — راجع البيانات."}
         {toCents(r.company.capitalPurchases) > 0n && ` مشتريات معدات/أصول ${formatMoneyString(r.company.capitalPurchases)} مش داخلة في النتيجة (محتاجة قرار محاسب).`}

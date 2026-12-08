@@ -1,7 +1,8 @@
 "use client";
 
-import { useActionState } from "react";
-import { Loader2 } from "lucide-react";
+import { useActionState, useState } from "react";
+import { Loader2, Plus } from "lucide-react";
+import { newRequestId } from "@/lib/request-id";
 import { createProductAction, updateProductAction } from "@/app/(app)/inventory/actions";
 import { Field, FormMessage } from "@/components/forms/field";
 import { Button } from "@/components/ui/button";
@@ -23,16 +24,84 @@ export type ProductFormValues = {
   materialKind: string | null;
   notes: string | null;
   isActive: boolean;
+  warehouseId?: string | null;
+  departmentId?: string | null;
+  variant?: string | null;
 };
 
+type Ref = { id: string; name: string };
+
 /** Add / edit an inventory product (the one product catalog). */
-export function ProductForm({ initial, sizeOptions, suppliers }: { initial?: ProductFormValues; sizeOptions: string[]; suppliers: { id: string; name: string }[] }) {
+export function ProductForm({
+  initial,
+  sizeOptions,
+  suppliers,
+  warehouses = [],
+  departments = [],
+  defaultWarehouseId,
+  canAddSize = false,
+}: {
+  initial?: ProductFormValues;
+  sizeOptions: string[];
+  suppliers: Ref[];
+  warehouses?: (Ref & { departmentId: string | null })[];
+  departments?: Ref[];
+  defaultWarehouseId?: string;
+  canAddSize?: boolean;
+}) {
   const [state, action, pending] = useActionState(initial?.id ? updateProductAction : createProductAction, null);
+  const [requestId] = useState(newRequestId);
+  const [sizes, setSizes] = useState(sizeOptions);
+  const [newSize, setNewSize] = useState("");
+  const [sizeError, setSizeError] = useState<string>();
+  async function addSize() {
+    const label = newSize.trim();
+    if (!label) return;
+    setSizeError(undefined);
+    try {
+      const res = await fetch("/api/options", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ category: "SIZE", labelAr: label }) });
+      const body = (await res.json()) as { ok: boolean; data?: { option: { labelAr: string } }; error?: { message: string; fieldErrors?: Record<string, string[]> } };
+      if (!body.ok || !body.data) return setSizeError(body.error?.fieldErrors?.labelAr?.[0] ?? body.error?.message ?? "مقدرناش نضيف المقاس");
+      const added = body.data.option.labelAr;
+      setSizes((l) => (l.includes(added) ? l : [...l, added]));
+      setNewSize("");
+    } catch {
+      setSizeError("مفيش اتصال — حاول تاني");
+    }
+  }
+  const startWarehouse = initial?.warehouseId ?? defaultWarehouseId ?? warehouses[0]?.id ?? "";
   const fe = state && !state.ok ? (state.fieldErrors ?? {}) : {};
   const v = initial ?? { name: "", classification: "RAW_MATERIAL", category: null, unit: "PIECE", availability: "STOCK", sizes: [], minStock: null, defaultSupplierId: null, materialKind: null, notes: null, isActive: true };
   return (
     <form action={action} className="space-y-4 rounded-2xl border border-line bg-surface p-4 sm:p-5">
       {initial?.id && <input type="hidden" name="productId" value={initial.id} />}
+      {!initial?.id && <input type="hidden" name="idempotencyKey" value={requestId} />}
+      {warehouses.length > 0 && (
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Field label="المخزن" htmlFor="warehouseId" error={fe.warehouseId?.[0]}>
+            <select id="warehouseId" name="warehouseId" defaultValue={startWarehouse} className={inputClass}>
+              {warehouses.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="القسم" htmlFor="departmentId" optional hint="فاضي = قسم المخزن" error={fe.departmentId?.[0]}>
+            <select id="departmentId" name="departmentId" defaultValue={initial?.departmentId ?? ""} className={inputClass}>
+              <option value="">—</option>
+              {departments.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="اللون أو النوع" htmlFor="variant" optional error={fe.variant?.[0]}>
+            <Input id="variant" name="variant" defaultValue={initial?.variant ?? ""} maxLength={60} placeholder="مثال: كحلي" />
+          </Field>
+        </div>
+      )}
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="اسم المنتج" htmlFor="name" error={fe.name?.[0]}>
           <Input id="name" name="name" defaultValue={v.name} required maxLength={80} />
@@ -94,15 +163,35 @@ export function ProductForm({ initial, sizeOptions, suppliers }: { initial?: Pro
       <fieldset data-error={fe.sizes ? "true" : undefined}>
         <legend className="mb-2 text-sm font-semibold">المقاسات <span className="text-xs font-normal text-muted-foreground">(لو المنتج بيتخزن بالمقاس)</span></legend>
         <div className="flex flex-wrap gap-x-4 gap-y-2">
-          {sizeOptions.map((s) => (
+          {sizes.map((s) => (
             <label key={s} className="flex items-center gap-2 text-sm" dir="ltr">
               <input type="checkbox" name="sizes" value={s} defaultChecked={v.sizes.includes(s)} className="size-4" />
               {s}
             </label>
           ))}
         </div>
+        {canAddSize && (
+          <div className="mt-2 flex items-center gap-2">
+            <Input value={newSize} onChange={(e) => setNewSize(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), void addSize())} placeholder="مقاس جديد (مثال: 3XL)" aria-label="مقاس جديد" className="h-10 max-w-48" dir="ltr" />
+            <button type="button" onClick={() => void addSize()} className="inline-flex h-10 items-center gap-1 rounded-xl bg-well px-3 text-sm font-semibold" aria-label="إضافة مقاس">
+              <Plus className="size-4" aria-hidden="true" />
+              مقاس
+            </button>
+          </div>
+        )}
+        {sizeError && <p className="mt-1 text-sm text-destructive">{sizeError}</p>}
         {fe.sizes && <p className="mt-1 text-sm text-destructive">{fe.sizes[0]}</p>}
       </fieldset>
+      {!initial?.id && warehouses.length > 0 && (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="الكمية الافتتاحية" htmlFor="openingQuantity" optional hint="بتتسجل حركة «رصيد افتتاحي» (منتج من غير مقاسات)" error={fe.openingQuantity?.[0]}>
+            <Input id="openingQuantity" name="openingQuantity" inputMode="decimal" dir="ltr" className="text-left" />
+          </Field>
+          <Field label="تكلفة الوحدة الافتتاحية" htmlFor="openingUnitCost" optional error={fe.openingUnitCost?.[0]}>
+            <Input id="openingUnitCost" name="openingUnitCost" inputMode="decimal" dir="ltr" className="text-left" />
+          </Field>
+        </div>
+      )}
       <Field label="ملاحظات" htmlFor="notes" optional>
         <Input id="notes" name="notes" defaultValue={v.notes ?? ""} maxLength={500} />
       </Field>

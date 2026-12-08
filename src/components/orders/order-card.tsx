@@ -15,7 +15,7 @@ import { StatusBadge } from "./status-badge";
  * An order on a list: product, who and what, status, deadline, production, and
  * money for those allowed — `order.money` is null (never sent) otherwise.
  */
-export function OrderCard({ order, hideCustomer, showMoney = true }: { order: OrderSummary; hideCustomer?: boolean; showMoney?: boolean }) {
+export function OrderCard({ order, hideCustomer, showMoney = true, items }: { order: OrderSummary; hideCustomer?: boolean; showMoney?: boolean; items?: { label: string; quantity: number; department: string | null }[] }) {
   const money = showMoney ? order.money : null;
   const settled = money?.outstanding === "0.00";
   const prod = order.production ?? { ready: 0, delivered: 0 };
@@ -48,6 +48,17 @@ export function OrderCard({ order, hideCustomer, showMoney = true }: { order: Or
         </div>
       </div>
 
+      {items && items.length > 0 && (
+        <ul className="mt-3 flex flex-wrap gap-1.5" aria-label="بنود الفاتورة">
+          {items.map((it, i) => (
+            <li key={i} className="inline-flex items-center gap-1 rounded-full bg-well px-2.5 py-1 text-xs">
+              <b className="font-semibold">{it.label}</b>
+              <span className="tabular text-graphite">× {formatNumber(it.quantity)}</span>
+              {it.department && <span className="text-graphite">· {it.department}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
       <ProductionTrack className="mt-3.5" required={order.quantity} ready={prod.ready} delivered={prod.delivered} />
       <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
         <span className="text-graphite">

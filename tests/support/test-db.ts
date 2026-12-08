@@ -41,7 +41,7 @@ export async function resetDatabase(db: PrismaClient): Promise<void> {
     await db.$transaction(async (tx) => {
       await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '30s'`);
       await tx.$executeRawUnsafe(
-    'TRUNCATE TABLE "customer_credit_entries", "customer_receipts", "supplier_credit_entries", "supplier_payments", "order_cost_allocations", "expense_allocations", "budget_lines", "finance_settings", "expense_categories", "financial_attachments", "placement_handovers", "item_workflow_events", "item_workflow_stages", "item_shortages", "item_handovers", "item_dependencies", "stock_movements", "procurements", "material_requirements", "stock_balances", "order_revisions", "order_design_links", "design_assets", "order_item_placements", "deliveries", "production_ready", "production_stage_progress", ' +
+    'TRUNCATE TABLE "inventory_count_lines", "inventory_counts", "equipment_units", "warehouses", "customer_credit_entries", "customer_receipts", "supplier_credit_entries", "supplier_payments", "order_cost_allocations", "expense_allocations", "budget_lines", "finance_settings", "expense_categories", "financial_attachments", "placement_handovers", "item_workflow_events", "item_workflow_stages", "item_shortages", "item_handovers", "item_dependencies", "stock_movements", "procurements", "material_requirements", "stock_balances", "order_revisions", "order_design_links", "design_assets", "order_item_placements", "deliveries", "production_ready", "production_stage_progress", ' +
       '"worker_work_logs", "worker_workdays", "workers", ' +
       '"outgoing_payments", "order_costs", "general_expenses", "suppliers", ' +
       '"order_group_sizes", "order_group_operations", "order_groups", "order_payments", "orders", "customers", ' +
@@ -65,6 +65,13 @@ export async function resetDatabase(db: PrismaClient): Promise<void> {
       (gen_random_uuid(), 'GARMENTS', 'MANUFACTURING', 'ملابس / منتج كامل', 4, now()),
       (gen_random_uuid(), 'PAPER_PRINTING', 'PAPER_PRINTING', 'طباعة الورق', 5, now()),
       (gen_random_uuid(), 'POINT_OF_SALE', 'POINT_OF_SALE', 'نقاط البيع', 6, now())`,
+  );
+  // The warehouse views the Phase 1 (operations) migration seeds.
+  await db.$executeRawUnsafe(
+    `INSERT INTO "warehouses" ("id", "key", "name", "department_id", "sort_order")
+     SELECT gen_random_uuid(), w.key, w.name, (SELECT d.id FROM "departments" d WHERE d.kind = w.kind), w.sort
+     FROM (VALUES ('EMBROIDERY', 'مخزن التطريز', 'EMBROIDERY', 1), ('DTF', 'مخزن DTF', 'PAPER_PRINTING', 2), ('PRINTING', 'مخزن الطباعة', 'PRINTING', 3),
+                  ('RAW', 'مخزن الخامات', NULL, 4), ('FINISHED', 'مخزن الملابس والمنتجات الجاهزة', NULL, 5)) AS w(key, name, kind, sort)`,
   );
   // Workflow templates back to the migration defaults (tests edit them).
   await db.$executeRawUnsafe(`TRUNCATE TABLE "workflow_template_stages", "workflow_templates" CASCADE`);

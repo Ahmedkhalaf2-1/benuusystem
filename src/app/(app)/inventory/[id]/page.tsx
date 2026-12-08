@@ -8,6 +8,7 @@ import { StockActions } from "@/components/inventory/stock-actions";
 import { requirePermission } from "@/lib/auth/current-user";
 import { hasPermission } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
+import { listWarehouses } from "@/server/services/operations-inventory-service";
 import { AVAILABILITY_LABELS, CLASSIFICATION_LABELS, decimalToMilli, formatStock, unitLabel, type Availability, type Classification } from "@/lib/inventory/config";
 import { formatMoneyString } from "@/lib/money";
 import { formatOrderNumber } from "@/lib/orders/labels";
@@ -102,7 +103,7 @@ export default async function ProductPage(props: PageProps<"/inventory/[id]">) {
         <details className="rounded-2xl border border-line bg-surface">
           <summary className="flex min-h-12 cursor-pointer list-none items-center px-4 font-semibold [&::-webkit-details-marker]:hidden">تعديل بيانات المنتج</summary>
           <div className="p-2">
-            <ProductForm initial={{ ...product, id: product.id, defaultSupplierId: product.defaultSupplier?.id ?? null }} sizeOptions={sizeOptions.map((s) => s.labelAr)} suppliers={suppliers} />
+            <ProductForm initial={{ ...product, id: product.id, defaultSupplierId: product.defaultSupplier?.id ?? null }} sizeOptions={sizeOptions.map((s) => s.labelAr)} suppliers={suppliers} warehouses={await listWarehouses(prisma)} departments={await prisma.department.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } })} canAddSize={hasPermission(user, "options:add")} />
           </div>
         </details>
       )}

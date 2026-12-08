@@ -11,7 +11,7 @@ import { isDepartmentKind } from "@/lib/orders/services";
  * reconcile. Scope (who may see which order) is added by the caller.
  *
  * Current-state filters (as of today): open, NEW, IN_PROGRESS, overdue,
- * materials, ready, produced, partial, costs, cost-review.
+ * materials, producing, ready, produced, partial, costs, cost-review.
  * Period filters: received (receiving date) and delivered (date of the
  * delivery that completed the order). Everything excludes archived orders.
  */
@@ -24,6 +24,7 @@ export const ORDER_FILTERS = [
   "CANCELLED",
   "overdue",
   "materials",
+  "producing",
   "ready",
   "produced",
   "partial",
@@ -43,6 +44,7 @@ export const ORDER_FILTER_LABELS: Record<OrderFilter, string> = {
   CANCELLED: "ملغي",
   overdue: "متأخرة في التسليم",
   materials: "مستنية خامات",
+  producing: "تحت الإنتاج",
   ready: "جاهزة للتسليم",
   produced: "خلصت إنتاج",
   partial: "اتسلّم جزء منها",
@@ -70,6 +72,20 @@ async function readyIds(db: DbClient): Promise<string[]> {
     WHERE o.status IN ('NEW', 'IN_PROGRESS') AND o.archived_at IS NULL
       AND COALESCE((SELECT SUM(quantity) FROM production_ready r WHERE r.order_id = o.id AND r.voided_at IS NULL), 0)
         > COALESCE((SELECT SUM(quantity) FROM deliveries d WHERE d.order_id = o.id AND d.voided_at IS NULL), 0)`;
+  return rows.map((r) => r.id);
+}
+
+/** Open orders whose production started (valid stage or ready records) but isn't finished yet. */
+async function producingIds(db: DbClient): Promise<string[]> {
+  const rows = await db.$queryRaw<{ id: string }[]>`
+    SELECT o.id FROM orders o
+    WHERE o.status IN ('NEW', 'IN_PROGRESS') AND o.archived_at IS NULL
+      AND (EXISTS (SELECT 1 FROM production_stage_progress p WHERE p.order_id = o.id AND p.voided_at IS NULL)
+        OR EXISTS (SELECT 1 FROM production_ready r WHERE r.order_id = o.id AND r.voided_at IS NULL))
+      AND EXISTS (
+        SELECT 1 FROM order_groups g
+        WHERE g.order_id = o.id
+          AND COALESCE((SELECT SUM(quantity) FROM production_ready r WHERE r.order_group_id = g.id AND r.voided_at IS NULL), 0) < g.quantity)`;
   return rows.map((r) => r.id);
 }
 
@@ -126,6 +142,8 @@ export async function orderStateWhere(db: DbClient, filter: OrderFilter, opts: {
       return { ...notArchived, ...OPEN, deliveryDate: { lt: today } };
     case "materials":
       return { ...notArchived, ...OPEN, id: { in: await materialIds(db, opts.workTypes) } };
+    case "producing":
+      return { ...notArchived, ...OPEN, id: { in: await producingIds(db) } };
     case "ready":
       return { ...notArchived, ...OPEN, id: { in: await readyIds(db) } };
     case "produced":

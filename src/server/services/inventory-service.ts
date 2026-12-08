@@ -88,6 +88,10 @@ const productSchema = z.object({
   materialKind: z.enum(MATERIAL_KINDS).optional().nullable().or(z.literal("").transform(() => null)),
   notes: z.string().trim().max(500).optional().nullable().transform((v) => v || null),
   isActive: z.boolean().default(true),
+  // Phase 1: warehouse view, owning department and colour / type (left unchanged when not sent).
+  warehouseId: z.uuid().optional().nullable().or(z.literal("").transform(() => null)),
+  departmentId: z.uuid().optional().nullable().or(z.literal("").transform(() => null)),
+  variant: z.string().trim().max(60).optional().nullable().transform((v) => (v === undefined ? undefined : v || null)),
 });
 
 function parseProduct(payload: unknown) {
@@ -107,13 +111,15 @@ function parseProduct(payload: unknown) {
   return { ...p, minStock, defaultSupplierId: p.defaultSupplierId ?? null, materialKind: p.materialKind ?? null };
 }
 
-async function checkProductRefs(tx: DbClient, p: { sizes: string[]; defaultSupplierId: string | null }) {
+async function checkProductRefs(tx: DbClient, p: { sizes: string[]; defaultSupplierId: string | null; warehouseId?: string | null; departmentId?: string | null }) {
   if (p.sizes.length > 0) {
     const known = new Set((await tx.optionValue.findMany({ where: { category: "SIZE" }, select: { labelAr: true } })).map((o) => normalizeSizeLabel(o.labelAr)));
     const unknown = p.sizes.filter((s) => !known.has(s));
     if (unknown.length > 0) bad("sizes", `مقاس مش متسجل في الاختيارات: ${unknown.join("، ")} — ضيفه من «الاختيارات» الأول`);
   }
   if (p.defaultSupplierId && !(await tx.supplier.findUnique({ where: { id: p.defaultSupplierId }, select: { id: true } }))) bad("defaultSupplierId", "المورد مش موجود");
+  if (p.warehouseId && !(await tx.warehouse.findUnique({ where: { id: p.warehouseId }, select: { id: true } }))) bad("warehouseId", "المخزن مش موجود");
+  if (p.departmentId && !(await tx.department.findUnique({ where: { id: p.departmentId }, select: { id: true } }))) bad("departmentId", "القسم مش موجود");
 }
 
 export async function createProduct(db: PrismaClient, actor: Actor, payload: unknown): Promise<{ productId: string }> {
@@ -339,14 +345,14 @@ function parseBase<T extends z.ZodTypeAny>(schema: T, payload: unknown): z.outpu
   return parsed.data;
 }
 
-async function qtyFor(db: DbClient, productId: string, raw: unknown, signed = false): Promise<bigint> {
+export async function qtyFor(db: DbClient, productId: string, raw: unknown, signed = false): Promise<bigint> {
   const p = await productFor(db, productId);
   const q = parseUnitQuantity(raw, p.unit, { signed });
   if (q === null) bad("quantity", p.unit && ["PIECE", "ROLL", "SHEET", "CONE", "BOX", "SET", "DOZEN"].includes(p.unit) ? "اكتب الكمية رقم صحيح" : "اكتب الكمية (لحد 3 أرقام عشرية)");
   return q;
 }
 
-function costFrom(raw: unknown, field = "unitCost"): bigint | null {
+export function costFrom(raw: unknown, field = "unitCost"): bigint | null {
   if (raw === undefined || raw === null || String(raw).trim() === "") return null;
   const cents = parseMoney(normalizeDigits(String(raw)).trim());
   if (cents === null) bad(field, "اكتب السعر بالأرقام");
@@ -616,11 +622,11 @@ const procurementSchema = z.object({
 export async function insertProcurement(
   tx: DbTransaction,
   actor: Actor,
-  p: { productId: string; size: string; supplierId: string; requirementId?: string | null; quantity: bigint; unitCost4: bigint; idempotencyKey: string; notes?: string | null },
+  p: { productId: string; size: string; supplierId: string | null; requirementId?: string | null; quantity: bigint; unitCost4: bigint; idempotencyKey: string; notes?: string | null; departmentId?: string | null },
 ) {
   const product = await productFor(tx, p.productId);
   const size = checkSize(product, p.size);
-  if (!(await tx.supplier.findUnique({ where: { id: p.supplierId }, select: { id: true } }))) bad("supplierId", "المورد مش موجود");
+  if (p.supplierId && !(await tx.supplier.findUnique({ where: { id: p.supplierId }, select: { id: true } }))) bad("supplierId", "المورد مش موجود");
   let orderRef: { orderId: string; orderGroupId: string } | null = null;
   if (p.requirementId) {
     const req = await tx.materialRequirement.findUnique({ where: { id: p.requirementId } });
@@ -630,7 +636,7 @@ export async function insertProcurement(
     orderRef = { orderId: req.orderId, orderGroupId: req.orderGroupId };
   }
   const row = await tx.procurement.create({
-    data: { productId: product.id, sizeLabel: size, supplierId: p.supplierId, requirementId: p.requirementId ?? null, ...(orderRef ?? {}), orderedQty: milliToString(p.quantity), unitCost: cost4ToDecimal(p.unitCost4), idempotencyKey: p.idempotencyKey, notes: p.notes ?? null, createdById: actor.id },
+    data: { productId: product.id, sizeLabel: size, supplierId: p.supplierId, departmentId: p.departmentId ?? null, requirementId: p.requirementId ?? null, ...(orderRef ?? {}), orderedQty: milliToString(p.quantity), unitCost: cost4ToDecimal(p.unitCost4), idempotencyKey: p.idempotencyKey, notes: p.notes ?? null, createdById: actor.id },
     select: { id: true },
   });
   await recordAudit(tx, { userId: actor.id, action: AUDIT_ACTIONS.PROCUREMENT_CREATED, entityType: "Procurement", entityId: row.id, metadata: { productId: product.id, size, supplierId: p.supplierId, requirementId: p.requirementId ?? null, quantity: milliToString(p.quantity), unitCost: cost4ToDecimal(p.unitCost4) } });
@@ -788,6 +794,9 @@ export type ProductListRow = {
   sizes: string[];
   isActive: boolean;
   materialKind: string | null;
+  variant: string | null;
+  warehouse: string | null;
+  department: string | null;
   onHand: string;
   reserved: string;
   available: string;
@@ -800,7 +809,7 @@ export type ProductListRow = {
   avgCost?: string | null;
 };
 
-export async function listProducts(db: DbClient, actor: Actor, opts: { q?: string; classification?: string; category?: string; low?: boolean; inactive?: boolean } = {}): Promise<ProductListRow[]> {
+export async function listProducts(db: DbClient, actor: Actor, opts: { q?: string; classification?: string; category?: string; low?: boolean; inactive?: boolean; warehouseId?: string } = {}): Promise<ProductListRow[]> {
   assertPermission(actor, "inventory:view");
   const q = normalizeDigits(opts.q ?? "").trim().slice(0, 80);
   const rows = await db.productPreset.findMany({
@@ -808,10 +817,11 @@ export async function listProducts(db: DbClient, actor: Actor, opts: { q?: strin
       ...(opts.inactive ? {} : { isActive: true }),
       ...((CLASSIFICATIONS as readonly string[]).includes(opts.classification ?? "") ? { classification: opts.classification } : {}),
       ...(opts.category ? { category: opts.category } : {}),
-      ...(q ? { OR: [{ name: { contains: q, mode: "insensitive" } }, { category: { contains: q, mode: "insensitive" } }] } : {}),
+      ...(opts.warehouseId && UUID.test(opts.warehouseId) ? { warehouseId: opts.warehouseId } : {}),
+      ...(q ? { OR: [{ name: { contains: q, mode: "insensitive" } }, { category: { contains: q, mode: "insensitive" } }, { variant: { contains: q, mode: "insensitive" } }, { department: { name: { contains: q, mode: "insensitive" } } }] } : {}),
     },
     orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
-    select: { id: true, name: true, classification: true, category: true, unit: true, availability: true, sizes: true, isActive: true, materialKind: true, minStock: true, balances: { select: { onHand: true, reserved: true, avgCost: true } }, requirements: { where: { status: "OPEN" }, select: { id: true } } },
+    select: { id: true, name: true, classification: true, category: true, unit: true, availability: true, sizes: true, isActive: true, materialKind: true, minStock: true, variant: true, warehouse: { select: { name: true } }, department: { select: { name: true } }, balances: { select: { onHand: true, reserved: true, avgCost: true } }, requirements: { where: { status: "OPEN" }, select: { id: true } } },
   });
   const nums = await requirementNumbers(db, rows.flatMap((r) => r.requirements.map((x) => x.id)));
   const costs = canSeeCosts(actor);
@@ -834,6 +844,9 @@ export async function listProducts(db: DbClient, actor: Actor, opts: { q?: strin
       sizes: r.sizes,
       isActive: r.isActive,
       materialKind: r.materialKind,
+      variant: r.variant,
+      warehouse: r.warehouse?.name ?? null,
+      department: r.department?.name ?? null,
       onHand: milliToString(onHand),
       reserved: milliToString(reserved),
       available: milliToString(onHand - reserved),
@@ -867,6 +880,9 @@ export async function getProduct(db: DbClient, actor: Actor, productId: string) 
     sizes: p.sizes,
     isActive: p.isActive,
     materialKind: p.materialKind,
+    warehouseId: p.warehouseId,
+    departmentId: p.departmentId,
+    variant: p.variant,
     minStock: p.minStock === null ? null : milliToString(decimalToMilli(p.minStock)),
     notes: p.notes,
     defaultSupplier: p.defaultSupplier,

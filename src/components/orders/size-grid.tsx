@@ -48,6 +48,8 @@ export function SizeGrid({
     const label = normalizeSizeLabel(custom);
     if (!label) return;
     if (!labels.includes(label)) onChange([...sizes, { label, quantity: "" }]);
+    // Saved to the shared size list so it is offered next time (a duplicate or a missing permission is harmless).
+    void fetch("/api/options", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ category: "SIZE", labelAr: label }) }).catch(() => undefined);
     setCustom("");
     setAdding(false);
     setTimeout(() => document.getElementById(`${idPrefix}-size-${label}`)?.focus(), 0);

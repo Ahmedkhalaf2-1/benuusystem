@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { Factory } from "lucide-react";
 import { FlowHeader } from "@/components/ds/primitives";
-import { ProductionForm } from "@/components/production/production-form";
+import { BatchForm } from "@/components/production/batch-form";
 import { requirePermission } from "@/lib/auth/current-user";
 import { prisma } from "@/lib/db/prisma";
 import { orderScope } from "@/server/services/order-access";
@@ -22,7 +22,7 @@ export default async function NewProductionPage(props: PageProps<"/orders/[id]/p
   if (order.status === "CANCELLED" || order.status === "COMPLETED") redirect(`/orders/${order.id}`);
   const production = (await getOrderProduction(prisma, user, order.id))!;
   return (
-    <div className="mx-auto max-w-xl">
+    <div className="mx-auto max-w-2xl">
       <FlowHeader
         icon={Factory}
         hue="blue"
@@ -35,7 +35,7 @@ export default async function NewProductionPage(props: PageProps<"/orders/[id]/p
           </>
         }
       />
-      <ProductionForm orderId={order.id} unit={production.unit} groups={production.groups} today={todayDateString()} />
+      <BatchForm kind="production" orderId={order.id} unit={production.unit} groups={production.groups} today={todayDateString()} />
     </div>
   );
 }

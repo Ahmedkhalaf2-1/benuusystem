@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { AlertTriangle, Boxes, ClipboardList, History, Plus, ShoppingCart } from "lucide-react";
+import { AlertTriangle, Boxes, ClipboardCheck, ClipboardList, History, Plus, Printer, ShoppingCart, Warehouse } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { SearchBox } from "@/components/search-box";
 import { buttonVariants } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { AVAILABILITY_LABELS, CLASSIFICATION_LABELS, CLASSIFICATIONS, formatStoc
 import { formatMoneyString } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import { listProducts } from "@/server/services/inventory-service";
+import { listWarehouses } from "@/server/services/operations-inventory-service";
 
 export const metadata: Metadata = { title: "المخزن" };
 
@@ -21,10 +22,15 @@ export default async function InventoryPage(props: PageProps<"/inventory">) {
   const q = typeof sp.q === "string" ? sp.q : "";
   const classification = typeof sp.classification === "string" ? sp.classification : "";
   const low = sp.low === "1";
-  const rows = await listProducts(prisma, user, { q, classification, low, inactive: sp.inactive === "1" });
+  const warehouseId = typeof sp.warehouse === "string" ? sp.warehouse : "";
+  const [rows, warehouses] = await Promise.all([listProducts(prisma, user, { q, classification, low, inactive: sp.inactive === "1", warehouseId }), listWarehouses(prisma)]);
+  const warehouse = warehouses.find((w) => w.id === warehouseId);
   const costs = hasPermission(user, "inventory:view-costs");
-  const link = (patch: Record<string, string>) => `/inventory?${new URLSearchParams({ ...(q ? { q } : {}), ...(classification ? { classification } : {}), ...(low ? { low: "1" } : {}), ...patch })}`;
+  const link = (patch: Record<string, string>) => `/inventory?${new URLSearchParams(Object.entries({ ...(q ? { q } : {}), ...(classification ? { classification } : {}), ...(low ? { low: "1" } : {}), ...(warehouseId ? { warehouse: warehouseId } : {}), ...patch }).filter(([, v]) => v))}`;
   const tabs = [
+    ...(hasPermission(user, "inventory:receive") ? [{ href: "/inventory/purchases/new", label: "تسجيل شراء", icon: Plus }] : []),
+    { href: "/inventory/equipment", label: "مخزون الطباعة", icon: Printer },
+    { href: "/inventory/counts", label: "الجرد الشهري", icon: ClipboardCheck },
     { href: "/inventory/requirements", label: "الاحتياجات والطلبات", icon: ClipboardList },
     { href: "/inventory/purchases", label: "المشتريات والالتزامات", icon: ShoppingCart },
     { href: "/inventory/movements", label: "حركات المخزن", icon: History },
@@ -32,11 +38,11 @@ export default async function InventoryPage(props: PageProps<"/inventory">) {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="المخزن"
+        title={warehouse?.name ?? "المخزن"}
         subtitle={`${rows.length} منتج`}
         action={
           hasPermission(user, "inventory:manage") && (
-            <Link href="/inventory/new" className={buttonVariants()}>
+            <Link href={warehouseId ? `/inventory/new?warehouse=${warehouseId}` : "/inventory/new"} className={buttonVariants()}>
               <Plus className="size-5" aria-hidden="true" />
               منتج جديد
             </Link>
@@ -51,7 +57,15 @@ export default async function InventoryPage(props: PageProps<"/inventory">) {
           </Link>
         ))}
       </nav>
-      <SearchBox action="/inventory" defaultValue={q} placeholder="دوّر باسم المنتج أو الفئة" hidden={{ classification: classification || undefined, low: low ? "1" : undefined }} />
+      <nav aria-label="المخازن" className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] lg:mx-0 lg:flex-wrap lg:px-0" data-testid="warehouse-tabs">
+        {[{ id: "", name: "كل المخازن" }, ...warehouses].map((w) => (
+          <Link key={w.id || "all"} href={link({ warehouse: w.id })} aria-current={warehouseId === w.id ? "true" : undefined} className={cn("inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl px-3.5 text-sm font-semibold", warehouseId === w.id ? "bg-violet-soft text-violet ring-2 ring-violet" : "border border-line bg-surface")}>
+            <Warehouse className="size-4" aria-hidden="true" />
+            {w.name}
+          </Link>
+        ))}
+      </nav>
+      <SearchBox action="/inventory" defaultValue={q} placeholder="دوّر باسم المنتج أو اللون أو القسم" hidden={{ classification: classification || undefined, low: low ? "1" : undefined, warehouse: warehouseId || undefined }} />
       <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] lg:mx-0 lg:flex-wrap lg:px-0">
         {[{ value: "", label: "الكل" }, ...CLASSIFICATIONS.map((c) => ({ value: c, label: CLASSIFICATION_LABELS[c] }))].map((c) => (
           <Link key={c.value || "all"} href={link({ classification: c.value })} aria-current={classification === c.value ? "true" : undefined} className={cn("inline-flex h-9 shrink-0 items-center rounded-full px-3.5 text-sm font-semibold", classification === c.value ? "bg-brand-solid text-white" : "border border-line bg-surface")}>
@@ -77,8 +91,13 @@ export default async function InventoryPage(props: PageProps<"/inventory">) {
                   <div className="min-w-0">
                     <p className="truncate font-display font-semibold">{r.name}</p>
                     <p className="text-xs text-graphite">
+                      {r.variant ? `${r.variant} · ` : ""}
                       {CLASSIFICATION_LABELS[r.classification as Classification]} · {AVAILABILITY_LABELS[r.availability as Availability]}
                       {r.category ? ` · ${r.category}` : ""}
+                    </p>
+                    <p className="text-xs text-graphite">
+                      {r.department ?? "من غير قسم"}
+                      {!warehouseId && r.warehouse ? ` · ${r.warehouse}` : ""}
                     </p>
                   </div>
                   {r.low && <span className="shrink-0 rounded-full bg-warning-soft px-2 py-0.5 text-xs font-semibold text-warning-ink">ناقص</span>}

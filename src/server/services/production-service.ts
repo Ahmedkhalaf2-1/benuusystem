@@ -1,10 +1,11 @@
 import { assertOrderPeriodOpen, assertPeriodOpen } from "./period-lock";
 import { createHash, randomUUID } from "node:crypto";
+import { z } from "zod";
 import type { PrismaClient } from "@/generated/prisma/client";
 import type { OrderStatus, PrintOperation, QuantityUnit } from "@/generated/prisma/enums";
 import { assertPermission, hasPermission } from "@/lib/auth/permissions";
 import type { DbClient, DbTransaction } from "@/lib/db/prisma";
-import { dateFromString, dateToString, monthRange, todayDateString } from "@/lib/dates";
+import { dateFromString, dateToString, isValidDateString, monthRange, todayDateString } from "@/lib/dates";
 import { AppError } from "@/lib/errors";
 import { formatNumber } from "@/lib/numbers";
 import { describeOperations, designLabel, itemLabel, OPERATION_LABELS, PRINT_OPERATIONS, UNIT_LABELS } from "@/lib/orders/labels";
@@ -777,6 +778,85 @@ export async function recordReady(db: PrismaClient, actor: Actor, payload: Recor
   );
 }
 
+/**
+ * One customer-delivery row (item, or item + size): never more than what is
+ * ready and not yet delivered, and never ahead of the decorations on the same
+ * garments. Stock products leave the warehouse with it, exactly once.
+ * Caller holds the order lock, checked the period and refreshes the status.
+ */
+async function deliverLine(tx: DbTransaction, actor: Actor, ctx: WriteCtx, g: GroupProgress, line: Line, meta: { orderId: string; deliveredAt: string; notes?: string; idempotencyKey: string }) {
+  const t = targetOf(g, line.sizeId);
+  // A garment leaves only when every decoration on it is finished (each linked item's «جاهز»).
+  let available = t.ready - t.delivered;
+  for (const depId of g.dependents) {
+    const d = ctx.groups.find((x) => x.id === depId);
+    if (!d) continue;
+    const ds = t.label ? d.sizes.find((x) => x.label === t.label) : undefined;
+    const dTarget = t.label ? ds : d;
+    const covered = dTarget ? dTarget.ready + (t.quantity - Math.min(t.quantity, dTarget.quantity)) : t.quantity;
+    if (covered - t.delivered < available) available = Math.max(0, covered - t.delivered);
+  }
+  if (line.quantity > available) {
+    const who = t.label ? `مقاس ${t.label}: ` : "";
+    throw new AppError("VALIDATION_ERROR", undefined, {
+      fieldErrors: {
+        [line.sizeId ? sizeField(line.sizeId) : "quantity"]: [
+          available > 0 ? `${who}الجاهز اللي لسه متسلمش ${n(available, ctx.unit)} بس` : `${who}مفيش قطع جاهزة لسه متسلمتش`,
+        ],
+      },
+    });
+  }
+  const row = await tx.delivery.create({
+    data: {
+      orderId: meta.orderId,
+      orderGroupId: g.id,
+      orderGroupSizeId: line.sizeId,
+      quantity: line.quantity,
+      deliveredAt: dateFromString(meta.deliveredAt),
+      notes: meta.notes,
+      idempotencyKey: meta.idempotencyKey,
+      recordedById: actor.id,
+    },
+    select: { id: true },
+  });
+  bump(g, line.sizeId, (c) => {
+    c.delivered += line.quantity;
+  });
+  // Products sold from stock leave the warehouse with this delivery — exactly once (unique source).
+  const sold = g.inventory.find((x) => x.purpose === "PRODUCT" && x.sizeLabel === (t.label ?? ""));
+  if (sold) {
+    // Selling from stock adds the goods' cost to the order: not on a closed-cost order.
+    await assertCostsOpen(tx, meta.orderId);
+    const qty = g.measured !== null ? BigInt(Math.round(g.measured * 1000)) : BigInt(line.quantity) * 1000n;
+    const req = await tx.materialRequirement.findUniqueOrThrow({ where: { id: sold.requirementId } });
+    const reserved = BigInt(Math.round(Number(req.reserved.toString()) * 1000));
+    const release = reserved < qty ? reserved : qty;
+    await postMovement(tx, actor, {
+      productId: req.productId,
+      size: req.sizeLabel,
+      type: "POS_SALE",
+      quantity: -qty,
+      date: meta.deliveredAt,
+      orderId: meta.orderId,
+      orderGroupId: g.id,
+      requirementId: req.id,
+      deliveryId: row.id,
+      sourceRef: `delivery:${row.id}`,
+      idempotencyKey: randomUUID(),
+      releaseReserved: release,
+    });
+    if (release > 0n) await tx.materialRequirement.update({ where: { id: req.id }, data: { reserved: (Number(reserved - release) / 1000).toFixed(3) } });
+  }
+  await recordAudit(tx, {
+    userId: actor.id,
+    action: AUDIT_ACTIONS.DELIVERY_RECORDED,
+    entityType: "Delivery",
+    entityId: row.id,
+    metadata: { orderId: meta.orderId, orderGroupId: g.id, orderGroupSizeId: line.sizeId ?? null, size: t.label ?? null, quantity: line.quantity, deliveredAt: meta.deliveredAt },
+  });
+  return row;
+}
+
 /** "تسليم قطع": never more than what is ready and not yet delivered (per size when sized). */
 export async function recordDelivery(db: PrismaClient, actor: Actor, payload: RecordDeliveryPayload): Promise<Created> {
   assertPermission(actor, "deliveries:record");
@@ -801,81 +881,294 @@ export async function recordDelivery(db: PrismaClient, actor: Actor, payload: Re
         }
         let first: { id: string } | null = null;
         for (const line of linesFor(g, input)) {
-          const t = targetOf(g, line.sizeId);
-          // A garment leaves only when every decoration on it is finished (each linked item's «جاهز»).
-          let available = t.ready - t.delivered;
-          for (const depId of g.dependents) {
-            const d = ctx.groups.find((x) => x.id === depId);
-            if (!d) continue;
-            const ds = t.label ? d.sizes.find((x) => x.label === t.label) : undefined;
-            const dTarget = t.label ? ds : d;
-            const covered = dTarget ? dTarget.ready + (t.quantity - Math.min(t.quantity, dTarget.quantity)) : t.quantity;
-            if (covered - t.delivered < available) available = Math.max(0, covered - t.delivered);
-          }
-          if (line.quantity > available) {
-            const who = t.label ? `مقاس ${t.label}: ` : "";
-            throw new AppError("VALIDATION_ERROR", undefined, {
-              fieldErrors: {
-                [line.sizeId ? sizeField(line.sizeId) : "quantity"]: [
-                  available > 0 ? `${who}الجاهز اللي لسه متسلمش ${n(available, ctx.unit)} بس` : `${who}مفيش قطع جاهزة لسه متسلمتش`,
-                ],
-              },
-            });
-          }
-          const row = await tx.delivery.create({
-            data: {
-              orderId: input.orderId,
-              orderGroupId: g.id,
-              orderGroupSizeId: line.sizeId,
-              quantity: line.quantity,
-              deliveredAt: dateFromString(input.deliveredAt),
-              notes: input.notes,
-              idempotencyKey: rowKey(input.idempotencyKey, line.sizeId),
-              recordedById: actor.id,
-            },
-            select: { id: true },
-          });
-          bump(g, line.sizeId, (c) => {
-            c.delivered += line.quantity;
-          });
-          // Products sold from stock leave the warehouse with this delivery — exactly once (unique source).
-          const sold = g.inventory.find((x) => x.purpose === "PRODUCT" && x.sizeLabel === (t.label ?? ""));
-          if (sold) {
-            // Selling from stock adds the goods' cost to the order: not on a closed-cost order.
-            await assertCostsOpen(tx, input.orderId);
-            const qty = g.measured !== null ? BigInt(Math.round(g.measured * 1000)) : BigInt(line.quantity) * 1000n;
-            const req = await tx.materialRequirement.findUniqueOrThrow({ where: { id: sold.requirementId } });
-            const reserved = BigInt(Math.round(Number(req.reserved.toString()) * 1000));
-            const release = reserved < qty ? reserved : qty;
-            await postMovement(tx, actor, {
-              productId: req.productId,
-              size: req.sizeLabel,
-              type: "POS_SALE",
-              quantity: -qty,
-              date: input.deliveredAt,
-              orderId: input.orderId,
-              orderGroupId: g.id,
-              requirementId: req.id,
-              deliveryId: row.id,
-              sourceRef: `delivery:${row.id}`,
-              idempotencyKey: randomUUID(),
-              releaseReserved: release,
-            });
-            if (release > 0n) await tx.materialRequirement.update({ where: { id: req.id }, data: { reserved: (Number(reserved - release) / 1000).toFixed(3) } });
-          }
-          await recordAudit(tx, {
-            userId: actor.id,
-            action: AUDIT_ACTIONS.DELIVERY_RECORDED,
-            entityType: "Delivery",
-            entityId: row.id,
-            metadata: { orderId: input.orderId, orderGroupId: g.id, orderGroupSizeId: line.sizeId ?? null, size: t.label ?? null, quantity: line.quantity, deliveredAt: input.deliveredAt },
-          });
+          const row = await deliverLine(tx, actor, ctx, g, line, { orderId: input.orderId, deliveredAt: input.deliveredAt, notes: input.notes, idempotencyKey: rowKey(input.idempotencyKey, line.sizeId) });
           first ??= row;
         }
         await refreshOrderStatus(tx, actor, input.orderId);
         return first!;
       }),
   );
+}
+
+// ───────────────────────────── Batch registration (whole order, several items) ─────────────────────────────
+
+const batchDate = z.string().refine(isValidDateString, "التاريخ مش صحيح").refine((v) => v <= todayDateString(), "التاريخ مينفعش يكون في المستقبل");
+const batchLine = z.object({
+  orderGroupId: z.uuid(),
+  placementId: z.uuid().optional(),
+  sizeId: z.uuid().optional(),
+  quantity: z.number().int().positive("اكتب عدد أكبر من صفر").max(1_000_000),
+});
+const productionBatchSchema = z.object({
+  orderId: z.uuid(),
+  idempotencyKey: z.uuid(),
+  mode: z.enum(["FULL", "PARTIAL"]),
+  date: batchDate,
+  notes: z.string().trim().max(500).optional().transform((v) => v || undefined),
+  lines: z.array(batchLine).max(500).default([]),
+});
+const deliveryBatchSchema = z.object({
+  orderId: z.uuid(),
+  idempotencyKey: z.uuid(),
+  mode: z.enum(["FULL", "PARTIAL"]),
+  deliveredAt: batchDate,
+  notes: z.string().trim().max(500).optional().transform((v) => v || undefined),
+  lines: z.array(batchLine.omit({ placementId: true })).max(500).default([]),
+});
+
+export type ProductionBatchPayload = z.input<typeof productionBatchSchema>;
+export type DeliveryBatchPayload = z.input<typeof deliveryBatchSchema>;
+export type BatchResult = { created: boolean; rows: number; skipped: { label: string; reason: string }[] };
+
+/** Live counters of one tracking unit (the group itself, or one of its sizes) — updated in place by bump(). */
+const unitOf = (g: GroupProgress, sizeId?: string): Counters => (sizeId ? g.sizes.find((s) => s.id === sizeId)! : g);
+const unitsOf = (g: GroupProgress): (string | undefined)[] => (g.sizes.length > 0 ? g.sizes.map((s) => s.id) : [undefined]);
+
+/** Batch forms show one message: field errors of a row are prefixed with their item. */
+async function labelled<T>(g: GroupProgress, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    const detail = error instanceof AppError ? Object.values(error.fieldErrors ?? {})[0]?.[0] : undefined;
+    if (error instanceof AppError && detail) throw new AppError(error.code, `«${g.label}»: ${detail}`, { cause: error });
+    throw error;
+  }
+}
+
+/** Why a whole item can't be produced right now (null = eligible). */
+function blockedReason(g: GroupProgress): string | null {
+  if (g.blocking.length > 0) return `لسه مراحل التجهيز مخلصتش: ${g.blocking.join("، ")}`;
+  if (g.inventory.some((x) => x.purpose === "MATERIAL") && !g.inventory.some((x) => x.purpose === "MATERIAL" && x.consumed > 0)) return "سجّل الخامة المستهلكة الأول";
+  if (g.dependency && g.received <= g.ready) return "القطع لسه متسلمتش من بند التصنيع";
+  return null;
+}
+
+/**
+ * «تسجيل إنتاج» for a whole order in ONE transaction.
+ *  - FULL («تم إنتاج الكمية بالكامل»): every eligible item gets exactly its
+ *    remaining work (per placement / design / step, per size) and its finished
+ *    garments become «جاهز». Already recorded work is never recorded again.
+ *    Items that can't be produced yet (open preparation stages, material not
+ *    recorded, garments not received) are skipped and reported.
+ *  - PARTIAL: lines of (item, placement?, size?, quantity). A placement line is
+ *    work on that placement; the item's «جاهز» rises only by the garments that
+ *    now have EVERY placement done (two placements × 50 = 50 garments, not 100).
+ *    An item without placements takes the quantity directly as finished pieces.
+ * Every row goes through the same checks as single records (caps per
+ * placement / design / size, received garments, stock, gates), so nothing is
+ * over-produced. Idempotent: a retried submission returns the first result.
+ */
+export async function recordProductionBatch(db: PrismaClient, actor: Actor, payload: unknown, scope?: DepartmentWriteScope): Promise<BatchResult> {
+  if (scope) await requireDepartment(db, actor, scope.departmentId, "record");
+  else assertPermission(actor, "production:record");
+  const parsed = productionBatchSchema.safeParse(payload);
+  if (!parsed.success) invalid(parsed.error);
+  const input = parsed.data;
+  if (input.mode === "PARTIAL" && input.lines.length === 0) throw new AppError("VALIDATION_ERROR", "اختار البنود واكتب الكميات اللي اتعملت");
+  const firstKey = rowKey(input.idempotencyKey, "p0");
+  const replay = async () => {
+    const hit = (await db.productionStageProgress.findUnique({ where: { idempotencyKey: firstKey }, select: { id: true } })) ?? (await db.productionReady.findUnique({ where: { idempotencyKey: firstKey }, select: { id: true } }));
+    return hit ? { created: false, rows: 0, skipped: [] } : null;
+  };
+  const prior = await replay();
+  if (prior) return prior;
+  try {
+    return await db.$transaction(async (tx) => {
+      const ctx = await openOrderForWrite(tx, actor, input.orderId, scope);
+      if ((await tx.productionStageProgress.count({ where: { idempotencyKey: firstKey } })) + (await tx.productionReady.count({ where: { idempotencyKey: firstKey } })) > 0) return { created: false, rows: 0, skipped: [] };
+      let seq = 0;
+      const nextKey = () => rowKey(input.idempotencyKey, `p${seq++}`);
+      const common = { orderId: input.orderId, workDate: input.date, notes: input.notes };
+      const stage = (g: GroupProgress, sizeId: string | undefined, operation: PrintOperation, quantity: number, extra: { placementId?: string; designId?: string } = {}) =>
+        labelled(g, () => insertStageProgress(tx, actor, ctx, { ...common, orderGroupId: g.id, orderGroupSizeId: sizeId, operation, quantity, ...extra, idempotencyKey: nextKey() }));
+      const ready = (g: GroupProgress, sizeId: string | undefined, quantity: number) =>
+        labelled(g, () => insertReady(tx, actor, ctx, { orderId: input.orderId, orderGroupId: g.id, orderGroupSizeId: sizeId, quantity, readyDate: input.date, notes: input.notes, idempotencyKey: nextKey() }));
+      const opOf = (g: GroupProgress) => {
+        const op = g.operations[0];
+        if (!op) throw new AppError("VALIDATION_ERROR", `«${g.label}» من غير مرحلة إنتاج — سجّله «جاهز» من صفحة الأوردر`);
+        return op;
+      };
+      /** Marks «جاهز» every garment of the unit that finished everything it needs. */
+      const settleReady = async (g: GroupProgress, sizeId: string | undefined) => {
+        const u = unitOf(g, sizeId);
+        let add = u.maxReady - u.ready;
+        if (sizeId && (g.placements.length > 0 || g.designs.length > 0)) add = Math.min(add, g.maxReady - g.ready);
+        if (add > 0) await ready(g, sizeId, add);
+        return add > 0;
+      };
+      let rows = 0;
+      const skipped: BatchResult["skipped"] = [];
+
+      if (input.mode === "FULL") {
+        for (const g of ctx.groups) {
+          if (g.ready >= g.quantity) continue;
+          const why = blockedReason(g);
+          if (why) {
+            skipped.push({ label: g.label, reason: why });
+            continue;
+          }
+          for (const sizeId of unitsOf(g)) {
+            const u = unitOf(g, sizeId);
+            const cap = (full: number) => (g.dependency ? Math.min(full, u.received) : full);
+            if (g.placements.length > 0) {
+              for (const p of g.placements) {
+                if (sizeId && p.quantity < g.quantity) continue; // partial placement on a sized item: item level, below
+                const rem = cap(sizeId ? u.quantity : p.quantity) - (u.placement[p.id] ?? 0);
+                if (rem > 0) { await stage(g, sizeId, opOf(g), rem, { placementId: p.id }); rows++; }
+              }
+            } else if (g.designs.length > 0) {
+              for (const d of g.designs) {
+                if (sizeId && d.quantity < g.quantity) continue;
+                const rem = cap(sizeId ? u.quantity : d.quantity) - (u.design[d.id] ?? 0);
+                if (rem > 0) { await stage(g, sizeId, d.operation, rem, { designId: d.id }); rows++; }
+              }
+            } else {
+              for (const op of g.operations) {
+                const rem = cap(u.quantity) - (u.stage[op] ?? 0);
+                if (rem > 0) { await stage(g, sizeId, op, rem); rows++; }
+              }
+            }
+          }
+          if (g.sizes.length > 0) {
+            for (const p of g.placements.filter((x) => x.quantity < g.quantity)) {
+              const rem = p.quantity - (g.placement[p.id] ?? 0);
+              if (rem > 0) { await stage(g, undefined, opOf(g), rem, { placementId: p.id }); rows++; }
+            }
+            if (g.placements.length === 0) {
+              for (const d of g.designs.filter((x) => x.quantity < g.quantity)) {
+                const rem = d.quantity - (g.design[d.id] ?? 0);
+                if (rem > 0) { await stage(g, undefined, d.operation, rem, { designId: d.id }); rows++; }
+              }
+            }
+          }
+          for (const sizeId of unitsOf(g)) if (await settleReady(g, sizeId)) rows++;
+        }
+        if (rows === 0) {
+          throw new AppError("VALIDATION_ERROR", skipped.length > 0 ? `مفيش بند ينفع يتسجل دلوقتي — ${skipped.map((x) => `${x.label}: ${x.reason}`).join(" · ")}` : "كل البنود اتسجل إنتاجها بالكامل قبل كده");
+        }
+      } else {
+        const touched = new Map<string, { g: GroupProgress; sizes: Set<string | undefined> }>();
+        for (const line of input.lines) {
+          const g = findGroup(ctx.groups, line.orderGroupId);
+          if (g.sizes.length > 0 && !line.sizeId && !(line.placementId && g.placements.some((p) => p.id === line.placementId && p.quantity < g.quantity))) {
+            throw new AppError("VALIDATION_ERROR", `«${g.label}» بمقاسات — اكتب الكمية قدام كل مقاس`);
+          }
+          if (line.sizeId && !g.sizes.some((s) => s.id === line.sizeId)) throw new AppError("VALIDATION_ERROR", "في مقاس مش تبع البند ده — افتح الصفحة من جديد");
+          if (g.placements.length > 0) {
+            if (!line.placementId) throw new AppError("VALIDATION_ERROR", `اختار مكان الشغل في «${g.label}»`);
+            await stage(g, line.sizeId, opOf(g), line.quantity, { placementId: line.placementId });
+            rows++;
+            const t = touched.get(g.id) ?? { g, sizes: new Set() };
+            t.sizes.add(line.sizeId);
+            touched.set(g.id, t);
+            continue;
+          }
+          if (line.placementId) throw new AppError("VALIDATION_ERROR", `«${g.label}» من غير أماكن شغل`);
+          // Direct registration: N more pieces finished everything they need.
+          const u = unitOf(g, line.sizeId);
+          const target = u.ready + line.quantity;
+          if (target > u.quantity) {
+            throw new AppError("VALIDATION_ERROR", `«${g.label}»${line.sizeId ? ` مقاس ${(u as SizeProgress).label}` : ""}: فاضل ${n(Math.max(0, u.quantity - u.ready), ctx.unit)} بس`);
+          }
+          if (g.designs.length > 0) {
+            for (const d of g.designs) {
+              const need = d.quantity >= g.quantity ? target : line.sizeId ? 0 : Math.max(0, target - (g.quantity - d.quantity));
+              const add = need - (u.design[d.id] ?? 0);
+              if (add > 0) { await stage(g, line.sizeId, d.operation, add, { designId: d.id }); rows++; }
+            }
+          } else {
+            for (const op of g.operations) {
+              const add = target - (u.stage[op] ?? 0);
+              if (add > 0) { await stage(g, line.sizeId, op, add); rows++; }
+            }
+          }
+          await ready(g, line.sizeId, line.quantity);
+          rows++;
+        }
+        for (const { g, sizes } of touched.values()) {
+          const list = g.sizes.length > 0 ? unitsOf(g) : [undefined];
+          for (const sizeId of list) if (sizes.has(sizeId) || sizes.has(undefined) || g.sizes.length === 0) if (await settleReady(g, sizeId)) rows++;
+        }
+      }
+      await recordAudit(tx, { userId: actor.id, action: AUDIT_ACTIONS.PRODUCTION_STAGE_RECORDED, entityType: "Order", entityId: input.orderId, metadata: { batch: true, mode: input.mode, rows, lines: input.lines, skipped, date: input.date, ...ctx.auditMeta } });
+      await refreshOrderStatus(tx, actor, input.orderId);
+      return { created: true, rows, skipped };
+    });
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      const again = await replay();
+      if (again) return again;
+    }
+    throw error;
+  }
+}
+
+/**
+ * «تسجيل تسليم» for a whole order in ONE transaction.
+ *  - FULL («تم تسليم الأوردر بالكامل»): delivers everything still owed —
+ *    refused (nothing recorded) unless every item's remaining pieces are
+ *    already «جاهز». Production is never fabricated.
+ *  - PARTIAL: lines of (item, size?, garments). Placements are work on the
+ *    same garment, so the customer delivery is counted in garments per item.
+ * Each row is capped by ready − delivered (so never above ordered or produced),
+ * stock products leave the warehouse once, and the status is refreshed.
+ */
+export async function recordDeliveryBatch(db: PrismaClient, actor: Actor, payload: unknown): Promise<BatchResult> {
+  assertPermission(actor, "deliveries:record");
+  const parsed = deliveryBatchSchema.safeParse(payload);
+  if (!parsed.success) invalid(parsed.error);
+  const input = parsed.data;
+  if (input.mode === "PARTIAL" && input.lines.length === 0) throw new AppError("VALIDATION_ERROR", "اختار البنود واكتب الكميات اللي اتسلمت");
+  const firstKey = rowKey(input.idempotencyKey, "d0");
+  const replay = async () => ((await db.delivery.findUnique({ where: { idempotencyKey: firstKey }, select: { id: true } })) ? { created: false, rows: 0, skipped: [] } : null);
+  const prior = await replay();
+  if (prior) return prior;
+  try {
+    return await db.$transaction(async (tx) => {
+      const ctx = await openOrderForWrite(tx, actor, input.orderId);
+      if (await tx.delivery.findUnique({ where: { idempotencyKey: firstKey }, select: { id: true } })) return { created: false, rows: 0, skipped: [] };
+      await assertPeriodOpen(tx, input.deliveredAt, "التسليم");
+      await assertOrderPeriodOpen(tx, input.orderId);
+      let seq = 0;
+      const meta = () => ({ orderId: input.orderId, deliveredAt: input.deliveredAt, notes: input.notes, idempotencyKey: rowKey(input.idempotencyKey, `d${seq++}`) });
+      let lines: { g: GroupProgress; line: Line }[];
+      if (input.mode === "FULL") {
+        lines = [];
+        const missing: string[] = [];
+        for (const g of ctx.groups.filter((x) => !x.dependency)) {
+          for (const sizeId of unitsOf(g)) {
+            const u = unitOf(g, sizeId);
+            const owed = u.quantity - u.delivered;
+            if (owed <= 0) continue;
+            if (u.ready - u.delivered < owed) missing.push(`${g.label}${sizeId ? ` مقاس ${(u as SizeProgress).label}` : ""} (جاهز ${n(u.ready - u.delivered, ctx.unit)} من ${n(owed, ctx.unit)})`);
+            lines.push({ g, line: { sizeId, quantity: owed } });
+          }
+        }
+        if (missing.length > 0) throw new AppError("VALIDATION_ERROR", `الإنتاج لسه مخلصش — مينفعش تسليم كامل: ${missing.join("، ")}. سجّل الإنتاج الأول أو سلّم جزء.`);
+        if (lines.length === 0) throw new AppError("CONFLICT", "الأوردر اتسلم بالكامل قبل كده");
+      } else {
+        lines = input.lines.map((l) => {
+          const g = findGroup(ctx.groups, l.orderGroupId);
+          if (g.sizes.length > 0 && !l.sizeId) throw new AppError("VALIDATION_ERROR", `«${g.label}» بمقاسات — اكتب الكمية قدام كل مقاس`);
+          if (g.sizes.length === 0 && l.sizeId) throw new AppError("VALIDATION_ERROR", `«${g.label}» من غير مقاسات`);
+          if (l.sizeId && !g.sizes.some((s) => s.id === l.sizeId)) throw new AppError("VALIDATION_ERROR", "في مقاس مش تبع البند ده — افتح الصفحة من جديد");
+          if (g.dependency) throw new AppError("VALIDATION_ERROR", `«${g.label}» شغل على قطع بند تاني — التسليم بيتسجل على بند التصنيع نفسه`);
+          return { g, line: { sizeId: l.sizeId, quantity: l.quantity } };
+        });
+      }
+      for (const { g, line } of lines) {
+        await labelled(g, () => deliverLine(tx, actor, ctx, g, line, meta()));
+      }
+      await refreshOrderStatus(tx, actor, input.orderId);
+      return { created: true, rows: lines.length, skipped: [] };
+    });
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      const again = await replay();
+      if (again) return again;
+    }
+    throw error;
+  }
 }
 
 // ───────────────────────────── Owner corrections ─────────────────────────────

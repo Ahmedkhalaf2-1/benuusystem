@@ -6,6 +6,10 @@ import { requireUser } from "@/lib/auth/current-user";
 import { prisma } from "@/lib/db/prisma";
 import type { RecordDeliveryPayload, RecordReadyPayload, RecordStagePayload } from "@/lib/validations/production";
 import {
+  recordDeliveryBatch,
+  recordProductionBatch,
+  type DeliveryBatchPayload,
+  type ProductionBatchPayload,
   recordDelivery,
   recordReady,
   recordStageProgress,
@@ -64,4 +68,27 @@ export async function voidDeliveryAction(_prev: ActionResult | null, formData: F
   const { failure, orderId } = await voidAction(voidDelivery)(formData);
   if (failure) return failure;
   redirect(back(orderId, "delivery-voided"));
+}
+
+export type BatchActionResult = ActionResult | { ok: true; rows: number; skipped: { label: string; reason: string }[]; created: boolean };
+
+async function batch(run: () => Promise<{ rows: number; skipped: { label: string; reason: string }[]; created: boolean }>): Promise<BatchActionResult> {
+  let out: BatchActionResult | null = null;
+  const failure = await toActionResult(async () => {
+    const r = await run();
+    out = { ok: true, ...r };
+  });
+  return failure ?? out!;
+}
+
+/** «تسجيل إنتاج» for the whole order (full or partial, several items / placements at once). */
+export async function recordProductionBatchAction(payload: ProductionBatchPayload): Promise<BatchActionResult> {
+  const user = await requireUser();
+  return batch(() => recordProductionBatch(prisma, user, payload));
+}
+
+/** «تسجيل تسليم» for the whole order (full or partial). */
+export async function recordDeliveryBatchAction(payload: DeliveryBatchPayload): Promise<BatchActionResult> {
+  const user = await requireUser();
+  return batch(() => recordDeliveryBatch(prisma, user, payload));
 }

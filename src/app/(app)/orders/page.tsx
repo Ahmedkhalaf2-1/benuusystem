@@ -2,9 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { ClipboardList, Plus } from "lucide-react";
 import { OrderCard } from "@/components/orders/order-card";
-import { ProductionTrack } from "@/components/ds/production-track";
+import { DepartmentSelect } from "@/components/dashboard/department-select";
 import { Flash } from "@/components/flash";
-import { StatusBadge } from "@/components/orders/status-badge";
 import { PageHeader } from "@/components/page-header";
 import { Pagination } from "@/components/pagination";
 import { SearchBox } from "@/components/search-box";
@@ -13,27 +12,30 @@ import { requirePermission } from "@/lib/auth/current-user";
 import { hasPermission } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
 import { formatDateAr, isValidDateString } from "@/lib/dates";
-import { formatMoneyString } from "@/lib/money";
 import { formatNumber } from "@/lib/numbers";
-import { formatOrderNumber, UNIT_LABELS } from "@/lib/orders/labels";
 import { cn } from "@/lib/utils";
 import { listOrders, type OrderSort, type OrderStatusFilter } from "@/server/services/order-service";
 import { DEPARTMENT_KIND_LABELS, DEPARTMENT_KINDS, isDepartmentKind, isServiceType, SERVICE_CONFIG } from "@/lib/orders/services";
 
 export const metadata: Metadata = { title: "كل الأوردرات" };
 
-const FILTERS: { value: OrderStatusFilter; label: string; hint?: string }[] = [
+/** The main status filters (Phase 1), each derived from real order / production / delivery / cost records (order-filters). */
+const FILTERS: { value: OrderStatusFilter; label: string }[] = [
   { value: "all", label: "الكل" },
-  { value: "open", label: "شغّالة" },
   { value: "NEW", label: "جديدة" },
   { value: "IN_PROGRESS", label: "تحت التنفيذ" },
-  { value: "overdue", label: "متأخرة في التسليم" },
-  { value: "materials", label: "مستنية خامات" },
+  { value: "producing", label: "تحت الإنتاج" },
   { value: "ready", label: "جاهزة للتسليم" },
-  { value: "partial", label: "اتسلّم جزء منها" },
+  { value: "partial", label: "تم تسليمها جزئياً" },
+  { value: "COMPLETED", label: "تم تسليمها بالكامل" },
+  { value: "overdue", label: "متأخرة" },
+  { value: "costs", label: "غير مقفلة التكاليف" },
+];
+/** Other states (dashboard drill-downs) stay reachable from «حالات تانية». */
+const MORE_FILTERS: { value: OrderStatusFilter; label: string }[] = [
+  { value: "open", label: "شغّالة" },
+  { value: "materials", label: "مستنية خامات" },
   { value: "produced", label: "خلصت إنتاج" },
-  { value: "COMPLETED", label: "اتسلّمت" },
-  { value: "costs", label: "مستنية التكاليف" },
   { value: "cost-review", label: "تكاليف محتاجة مراجعة" },
   { value: "CANCELLED", label: "ملغي" },
 ];
@@ -57,7 +59,8 @@ export default async function OrdersPage(props: PageProps<"/orders">) {
   const sp = await props.searchParams;
   const q = typeof sp.q === "string" ? sp.q.slice(0, 100) : "";
   const canArchive = hasPermission(user, "orders:archive");
-  const filters = canArchive ? [...FILTERS, { value: "archived" as const, label: "المحذوفة" }] : FILTERS;
+  const more = canArchive ? [...MORE_FILTERS, { value: "archived" as const, label: "المحذوفة" }] : MORE_FILTERS;
+  const filters = [...FILTERS, ...more];
   const from = typeof sp.from === "string" && isValidDateString(sp.from) ? sp.from : "";
   const to = typeof sp.to === "string" && isValidDateString(sp.to) ? sp.to : "";
   const hasRange = from !== "" && to !== "" && from <= to;
@@ -74,6 +77,17 @@ export default async function OrdersPage(props: PageProps<"/orders">) {
   const result = await listOrders(prisma, user, { query: q, status, sort, page, department: department || undefined, workTypes: work ? [work] : undefined, ...(usesRange ? { from, to } : {}) });
   const canCreate = hasPermission(user, "orders:create");
   const showMoney = hasPermission(user, "orders:view-prices");
+  // The invoice items of the listed orders (same wording as the order form: service × quantity · department).
+  const itemRows = await prisma.orderGroup.findMany({
+    where: { orderId: { in: result.items.map((o) => o.id) } },
+    orderBy: { position: "asc" },
+    select: { orderId: true, position: true, name: true, serviceType: true, quantity: true, department: { select: { name: true } } },
+  });
+  const itemsOf = (orderId: string) =>
+    itemRows
+      .filter((g) => g.orderId === orderId)
+      .map((g) => ({ label: g.serviceType && isServiceType(g.serviceType) ? SERVICE_CONFIG[g.serviceType].label : (g.name ?? `البند ${g.position}`), quantity: g.quantity, department: g.department?.name ?? null }));
+  const departmentOptions = [{ value: "", label: "كل الأقسام" }, ...DEPARTMENT_KINDS.map((k) => ({ value: k, label: DEPARTMENT_KIND_LABELS[k].ar })), ...deptRows.map((d) => ({ value: d.id, label: `${d.name} (قديم)` }))];
 
   const linkWith = (patch: Record<string, string>) => {
     const params = new URLSearchParams({ ...(q ? { q } : {}), status, sort, ...(department ? { department } : {}), ...(work ? { work } : {}), ...(usesRange ? { from, to } : {}), ...patch });
@@ -119,21 +133,7 @@ export default async function OrdersPage(props: PageProps<"/orders">) {
           placeholder="دوّر برقم الأوردر أو اسم العميل أو الموبايل"
           hidden={{ status: status === "all" ? undefined : status, sort: sort === "newest" ? undefined : sort, department: department || undefined, work: work || undefined, from: usesRange ? from : undefined, to: usesRange ? to : undefined }}
         />
-        <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] lg:mx-0 lg:flex-wrap lg:px-0" aria-label="فلترة بالقسم">
-          {[{ value: "", label: "كل الأقسام" }, ...DEPARTMENT_KINDS.map((k) => ({ value: k, label: DEPARTMENT_KIND_LABELS[k].ar })), ...deptRows.map((d) => ({ value: d.id, label: d.name }))].map((d) => (
-            <Link
-              key={d.value || "all"}
-              href={linkWith({ department: d.value, work: "", page: "1" })}
-              aria-current={department === d.value ? "true" : undefined}
-              className={cn(
-                "inline-flex h-9 shrink-0 items-center rounded-full px-3.5 text-[0.82rem] font-semibold transition-colors",
-                department === d.value ? "bg-violet-soft text-violet ring-1 ring-violet/30" : "bg-well text-graphite hover:text-ink",
-              )}
-            >
-              {d.label}
-            </Link>
-          ))}
-        </div>
+        <DepartmentSelect value={department} options={departmentOptions.map((d) => ({ key: d.value, label: d.label, href: linkWith({ department: d.value, work: "", page: "1" }) }))} />
         {(usesRange || work || (department && !isDepartmentKind(department) && !deptRows.some((d) => d.id === department))) && (
           <p className="flex flex-wrap items-center gap-2 rounded-2xl bg-brand-soft px-3 py-2 text-sm text-brand-ink" data-testid="active-drilldown">
             {usesRange && <span>{PERIOD_FILTER_LABELS[status]}: {formatDateAr(from)} — {formatDateAr(to)}</span>}
@@ -142,7 +142,7 @@ export default async function OrdersPage(props: PageProps<"/orders">) {
           </p>
         )}
         <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] lg:mx-0 lg:flex-wrap lg:px-0" aria-label="فلترة بالحالة">
-          {filters.map((f) => (
+          {FILTERS.map((f) => (
             <Link
               key={f.value}
               href={linkWith({ status: f.value, page: "1" })}
@@ -159,6 +159,18 @@ export default async function OrdersPage(props: PageProps<"/orders">) {
               {f.label}
             </Link>
           ))}
+          <details className="relative shrink-0">
+            <summary className={cn("inline-flex h-10 cursor-pointer list-none items-center rounded-full px-4 text-sm font-semibold [&::-webkit-details-marker]:hidden", more.some((m) => m.value === status) ? "bg-brand-solid text-white" : "border border-line bg-surface")}>
+              {more.find((m) => m.value === status)?.label ?? "حالات تانية"}
+            </summary>
+            <div className="absolute z-30 mt-1 flex min-w-44 flex-col rounded-2xl border border-line bg-surface p-1 shadow-lg">
+              {more.map((m) => (
+                <Link key={m.value} href={linkWith({ status: m.value, page: "1" })} className="rounded-xl px-3 py-2 text-sm hover:bg-well">
+                  {m.label}
+                </Link>
+              ))}
+            </div>
+          </details>
         </div>
         {hasPermission(user, "payments:view") && (
           <Link href="/orders/overdue-payments" className="inline-flex text-sm font-semibold text-red hover:underline">
@@ -208,76 +220,14 @@ export default async function OrdersPage(props: PageProps<"/orders">) {
         </div>
       ) : (
         <>
-          {/* Phones & tablets: cards */}
-          <ul className="mt-4 grid grid-cols-1 gap-3 lg:hidden">
+          {/* One vertical list on every screen: each order with its invoice items. */}
+          <ul className="mt-4 grid grid-cols-1 gap-3" data-testid="orders-list">
             {result.items.map((order) => (
               <li key={order.id}>
-                <OrderCard order={order} showMoney={showMoney} />
+                <OrderCard order={order} showMoney={showMoney} items={itemsOf(order.id)} />
               </li>
             ))}
           </ul>
-
-          {/* Desktop: table */}
-          <div className="mt-5 hidden overflow-hidden rounded-2xl bg-surface border border-line lg:block">
-            <table className="w-full text-sm">
-              <thead className="bg-well text-xs text-graphite">
-                <tr className="[&>th]:px-4 [&>th]:py-3 [&>th]:text-start [&>th]:font-medium">
-                  <th>رقم</th>
-                  <th>العميل / الأوردر</th>
-                  <th>الكمية</th>
-                  <th>جاهز / اتسلم</th>
-                  {showMoney && (
-                    <>
-                      <th>الإجمالي</th>
-                      <th>المدفوع</th>
-                      <th>المتبقي</th>
-                    </>
-                  )}
-                  <th>الاستلام</th>
-                  <th>التسليم</th>
-                  <th>الحالة</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-hairline">
-                {result.items.map((o) => (
-                  <tr key={o.id} className={cn("hover:bg-well [&>td]:px-4 [&>td]:py-3", o.overdue && "bg-destructive/[0.03]")}>
-                    <td dir="ltr" className="text-end font-medium text-muted-foreground">
-                      <Link href={`/orders/${o.id}`} className="hover:text-primary">
-                        {formatOrderNumber(o.number)}
-                      </Link>
-                    </td>
-                    <td>
-                      <Link href={`/orders/${o.id}`} className="font-semibold hover:text-primary">
-                        {o.customerName}
-                      </Link>
-                      <div className="text-xs text-muted-foreground">{o.title}</div>
-                    </td>
-                    <td>
-                      {formatNumber(o.quantity)} {UNIT_LABELS[o.unit]}
-                    </td>
-                    <td className="min-w-36">
-                      <ProductionTrack size="sm" required={o.quantity} ready={o.production?.ready ?? 0} delivered={o.production?.delivered ?? 0} />
-                      <span className="mt-1 block text-xs text-graphite">
-                        جاهز {formatNumber(o.production?.ready ?? 0)} · اتسلم {formatNumber(o.production?.delivered ?? 0)}
-                      </span>
-                    </td>
-                    {showMoney && (
-                      <>
-                        <td className="font-semibold">{o.money && formatMoneyString(o.money.totalPrice)}</td>
-                        <td className="text-green-ink">{o.money && formatMoneyString(o.money.paid)}</td>
-                        <td className="font-semibold text-primary">{o.money && formatMoneyString(o.money.outstanding)}</td>
-                      </>
-                    )}
-                    <td className="text-graphite">{formatDateAr(o.receivedDate)}</td>
-                    <td className={cn(o.overdue && "font-semibold text-destructive")}>{formatDateAr(o.deliveryDate)}</td>
-                    <td>
-                      <StatusBadge status={o.status} overdue={o.overdue} partlyDelivered={!!o.production && o.production.delivered > 0 && o.status !== "COMPLETED"} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
 
           <Pagination
             page={result.page}

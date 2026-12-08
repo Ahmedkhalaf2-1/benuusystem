@@ -1,10 +1,10 @@
 "use client";
 
-import { CheckCircle2, Circle, CircleDot, Lock } from "lucide-react";
-import { consumeAction, handoverAction, placementHandoverAction, shortageAction, stageAction } from "@/app/(app)/inventory/actions";
+// (stage icons live in WorkflowTimeline)
+import { consumeAction, handoverAction, placementHandoverAction, shortageAction } from "@/app/(app)/inventory/actions";
 import { ActionForm, Inline, inputClass } from "@/components/inventory/action-form";
-import { StagePhotos } from "@/components/production/stage-photos";
-import { formatDateTimeAr, todayDateString } from "@/lib/dates";
+import { WorkflowTimeline } from "@/components/production/workflow-timeline";
+import { todayDateString } from "@/lib/dates";
 import { decimalToMilli, formatStock } from "@/lib/inventory/config";
 import { formatNumber } from "@/lib/numbers";
 import { cn } from "@/lib/utils";
@@ -73,48 +73,9 @@ export function ItemOperationsCard({ orderId, item, can, departmentId }: { order
       {item.workflow && (
         <details open={item.workflow.blocking.length > 0}>
           <summary className="cursor-pointer text-sm font-semibold">مراحل الإنتاج {item.workflow.blocking.length > 0 && <span className="text-warning-ink">(لازم تخلص قبل تسجيل الإنتاج)</span>}</summary>
-          <ol className="mt-2 space-y-2" data-testid="workflow-stages">
-            {item.workflow.stages.map((s) => (
-              <li key={s.id} className="rounded-xl bg-well p-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="flex items-center gap-2 text-sm font-semibold">
-                    {s.status === "COMPLETED" ? <CheckCircle2 className="size-4 text-success-ink" aria-hidden="true" /> : s.status === "IN_PROGRESS" ? <CircleDot className="size-4 text-violet" aria-hidden="true" /> : <Circle className="size-4 text-graphite" aria-hidden="true" />}
-                    {s.label}
-                    {s.beforeProduction && s.status !== "COMPLETED" && <Lock className="size-3.5 text-warning-ink" aria-label="لازم قبل الإنتاج" />}
-                  </p>
-                  {can.stages && s.status !== "COMPLETED" && (
-                    <div className="flex gap-2">
-                      {s.status === "PENDING" && (
-                        <ActionForm action={stageAction} submitLabel="ابدأ" variant="outline" successText="">
-                          <input type="hidden" name="orderId" value={orderId} />
-                          {dept}
-                          <input type="hidden" name="stageId" value={s.id} />
-                          <input type="hidden" name="action" value="start" />
-                          <input type="hidden" name="expectedVersion" value={s.version} />
-                        </ActionForm>
-                      )}
-                      <ActionForm action={stageAction} submitLabel="خلصت" successText="">
-                        <input type="hidden" name="orderId" value={orderId} />
-                        {dept}
-                        <input type="hidden" name="stageId" value={s.id} />
-                        <input type="hidden" name="action" value="complete" />
-                        <input type="hidden" name="expectedVersion" value={s.version} />
-                        <input name="notes" maxLength={500} placeholder="ملاحظات (اختياري)" aria-label={`ملاحظات ${s.label}`} className={cn(inputClass, "h-9 text-sm")} />
-                      </ActionForm>
-                    </div>
-                  )}
-                </div>
-                {(s.startedAt || s.completedAt) && (
-                  <p className="text-xs text-graphite">
-                    {s.startedAt && `بدأت ${formatDateTimeAr(s.startedAt)} (${s.startedBy})`}
-                    {s.completedAt && ` · خلصت ${formatDateTimeAr(s.completedAt)} (${s.completedBy})`}
-                  </p>
-                )}
-                {s.notes && <p className="text-xs">{s.notes}</p>}
-                <StagePhotos stageId={s.id} ids={s.attachmentIds} canAdd={can.stages} departmentId={departmentId} />
-              </li>
-            ))}
-          </ol>
+          <div className="mt-2" data-testid="workflow-stages">
+            <WorkflowTimeline orderId={orderId} stages={item.workflow.stages} canMove={can.stages} departmentId={departmentId} />
+          </div>
         </details>
       )}
 

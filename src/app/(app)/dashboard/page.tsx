@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { cookies } from "next/headers";
-import { AlertTriangle, CalendarRange, CheckCircle2, ChevronLeft, Factory, HandCoins, Info, Plus, ReceiptText, Truck, UserCheck, type LucideIcon } from "lucide-react";
+import { AlertTriangle, CalendarRange, CheckCircle2, ChevronLeft, Factory, HandCoins, Info, Plus, ReceiptText, ShoppingCart, Truck, UserCheck, type LucideIcon } from "lucide-react";
 import { BarList, PairedColumns } from "@/components/dashboard/charts";
 import { DepartmentSelect } from "@/components/dashboard/department-select";
 import { RememberDashboardFilters } from "@/components/dashboard/remember-filters";
@@ -146,6 +146,7 @@ export default async function DashboardPage(props: PageProps<"/dashboard">) {
     hasPermission(user, "deliveries:record") && { href: "/orders/pick?action=delivery", label: "تسليم قطع", icon: Truck },
     hasPermission(user, "payments:record") && { href: "/orders/pick?action=payment", label: "تحصيل دفعة", icon: HandCoins },
     hasPermission(user, "expenses:record") && { href: "/expenses/new", label: "تسجيل مصروف", icon: ReceiptText },
+    hasPermission(user, "inventory:receive") && { href: "/inventory/purchases/new", label: "المشتريات", icon: ShoppingCart },
     hasPermission(user, "work:record") && hasPermission(user, "workers:view") && { href: "/workers", label: "حضور العمال", icon: UserCheck },
   ].filter(Boolean) as QuickAction[];
 

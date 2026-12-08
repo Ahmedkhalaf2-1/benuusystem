@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { Truck } from "lucide-react";
 import { FlowHeader } from "@/components/ds/primitives";
-import { DeliveryForm } from "@/components/production/delivery-form";
+import { BatchForm } from "@/components/production/batch-form";
 import { requirePermission } from "@/lib/auth/current-user";
 import { prisma } from "@/lib/db/prisma";
 import { orderScope } from "@/server/services/order-access";
@@ -10,7 +10,7 @@ import { todayDateString } from "@/lib/dates";
 import { formatOrderNumber } from "@/lib/orders/labels";
 import { getOrderProduction } from "@/server/services/production-service";
 
-export const metadata: Metadata = { title: "تسليم قطع" };
+export const metadata: Metadata = { title: "تسجيل تسليم" };
 
 export default async function NewDeliveryPage(props: PageProps<"/orders/[id]/deliveries/new">) {
   const user = await requirePermission("deliveries:record");
@@ -22,11 +22,11 @@ export default async function NewDeliveryPage(props: PageProps<"/orders/[id]/del
   if (order.status === "CANCELLED") redirect(`/orders/${order.id}`);
   const production = (await getOrderProduction(prisma, user, order.id))!;
   return (
-    <div className="mx-auto max-w-xl">
+    <div className="mx-auto max-w-2xl">
       <FlowHeader
         icon={Truck}
         hue="teal"
-        title="تسليم قطع"
+        title="تسجيل تسليم"
         backHref={`/orders/${order.id}#production`}
         backLabel="رجوع للأوردر"
         context={
@@ -35,7 +35,7 @@ export default async function NewDeliveryPage(props: PageProps<"/orders/[id]/del
           </>
         }
       />
-      <DeliveryForm orderId={order.id} unit={production.unit} groups={production.groups} today={todayDateString()} />
+      <BatchForm kind="delivery" orderId={order.id} unit={production.unit} groups={production.groups} today={todayDateString()} />
     </div>
   );
 }
