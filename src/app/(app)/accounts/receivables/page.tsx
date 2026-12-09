@@ -11,6 +11,7 @@ import { formatDateAr } from "@/lib/dates";
 import { formatOrderNumber } from "@/lib/orders/labels";
 import { cn } from "@/lib/utils";
 import { getReceivables } from "@/server/services/reports-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "العملاء اللي عليهم فلوس" };
 
@@ -37,7 +38,7 @@ export default async function ReceivablesPage(props: PageProps<"/accounts/receiv
       <section className="rounded-2xl bg-surface p-4 border border-line">
         <p className="text-sm text-graphite">إجمالي اللي لينا</p>
         <p className="tabular font-display text-[2rem] leading-tight font-semibold text-green-ink" data-testid="rec-total">
-          {egp(r.total)}
+          <MoneyText>{egp(r.total)}</MoneyText>
         </p>
         <p className="mt-1 text-xs text-graphite">
           على {r.orderCount} أوردر
@@ -54,7 +55,7 @@ export default async function ReceivablesPage(props: PageProps<"/accounts/receiv
                   <span className="truncate font-semibold">{c.name}</span>
                   <span className="flex shrink-0 items-center gap-2 text-sm">
                     <span className="text-xs text-graphite">{c.orders} أوردر</span>
-                    <b className="tabular font-display">{egp(c.outstanding)}</b>
+                    <b className="tabular font-display"><MoneyText>{egp(c.outstanding)}</MoneyText></b>
                     <ChevronLeft className="size-4 text-graphite" aria-hidden="true" />
                   </span>
                 </Link>
@@ -92,9 +93,9 @@ export default async function ReceivablesPage(props: PageProps<"/accounts/receiv
                   <StatusBadge status={i.status} overdue={i.overdue} />
                 </div>
                 <dl className="mt-3 grid grid-cols-3 rounded-2xl bg-well px-1 py-2 text-center">
-                  <div><dt className="text-[0.68rem] text-graphite">سعر الأوردر</dt><dd className="tabular font-display text-sm font-semibold">{egp(i.price)}</dd></div>
-                  <div className="border-x border-hairline"><dt className="text-[0.68rem] text-graphite">اتدفع</dt><dd className="tabular font-display text-sm font-semibold text-green-ink">{egp(i.paid)}</dd></div>
-                  <div><dt className="text-[0.68rem] text-graphite">لسه عليه</dt><dd className="tabular font-display text-sm font-semibold text-violet">{egp(i.outstanding)}</dd></div>
+                  <div><dt className="text-[0.68rem] text-graphite">سعر الأوردر</dt><dd className="tabular font-display text-sm font-semibold"><MoneyText>{egp(i.price)}</MoneyText></dd></div>
+                  <div className="border-x border-hairline"><dt className="text-[0.68rem] text-graphite">اتدفع</dt><dd className="tabular font-display text-sm font-semibold text-green-ink"><MoneyText>{egp(i.paid)}</MoneyText></dd></div>
+                  <div><dt className="text-[0.68rem] text-graphite">لسه عليه</dt><dd className="tabular font-display text-sm font-semibold text-violet"><MoneyText>{egp(i.outstanding)}</MoneyText></dd></div>
                 </dl>
                 <p className={cn("mt-2 text-xs", i.overdue ? "font-semibold text-red" : "text-graphite")}>ميعاد التسليم {formatDateAr(i.deliveryDate)}</p>
               </Link>

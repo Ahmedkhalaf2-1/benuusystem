@@ -4,6 +4,7 @@ import { formatMoneyString } from "@/lib/money";
 import { formatNumber } from "@/lib/numbers";
 import { WORK_TYPE_LABELS, WORK_UNIT_LABELS } from "@/lib/workers/labels";
 import type { OrderLabor } from "@/server/services/labor-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 /** Internal labour of an order: shares of workers' daily wages (computed, never copied). */
 export function OrderLaborSection({ labor }: { labor: OrderLabor }) {
@@ -14,7 +15,7 @@ export function OrderLaborSection({ labor }: { labor: OrderLabor }) {
           تكلفة العمالة على الأوردر
         </h2>
         <span className="tabular whitespace-nowrap font-display text-lg font-semibold" data-testid="order-labor-total">
-          {formatMoneyString(labor.total)}
+          <MoneyText>{formatMoneyString(labor.total)}</MoneyText>
         </span>
       </div>
       {labor.entries.length === 0 ? (

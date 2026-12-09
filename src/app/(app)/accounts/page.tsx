@@ -25,6 +25,7 @@ import { toCents } from "@/lib/money";
 import { parsePeriod } from "@/lib/reports/period";
 import { cn } from "@/lib/utils";
 import { getFinancialOverview } from "@/server/services/reports-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "الحسابات" };
 
@@ -53,7 +54,7 @@ function BalanceCard({ href, title, tone, value, testId, children, wide }: { hre
         <ChevronLeft className="size-4 text-graphite" aria-hidden="true" />
       </p>
       <p className="tabular mt-1 font-display text-[1.75rem] leading-tight font-semibold" data-testid={testId}>
-        {egp(value)}
+        <MoneyText>{egp(value)}</MoneyText>
       </p>
       {children && <div className="mt-1 text-xs text-graphite">{children}</div>}
     </Link>
@@ -99,7 +100,7 @@ export default async function AccountsPage(props: PageProps<"/accounts">) {
                     الفلوس اللي دخلت
                   </dt>
                   <dd className="tabular mt-1 font-display text-xl font-semibold text-panel-success" data-testid="cash-in">
-                    {egp(o.cash.in)}
+                    <MoneyText>{egp(o.cash.in)}</MoneyText>
                   </dd>
                 </div>
                 <div className="rounded-2xl bg-panel-2 p-3 ring-1 ring-panel-line">
@@ -108,14 +109,14 @@ export default async function AccountsPage(props: PageProps<"/accounts">) {
                     الفلوس اللي خرجت
                   </dt>
                   <dd className="tabular mt-1 font-display text-xl font-semibold text-on-panel" data-testid="cash-out">
-                    {egp(o.cash.out)}
+                    <MoneyText>{egp(o.cash.out)}</MoneyText>
                   </dd>
                 </div>
               </dl>
               <div className="mt-3 flex items-baseline justify-between rounded-2xl bg-panel-2 px-3.5 py-3 ring-1 ring-panel-line">
                 <span className="text-sm text-on-panel-muted">صافي حركة الفلوس</span>
                 <span className={cn("tabular font-display text-2xl font-semibold", toCents(o.cash.net) < 0n ? "text-on-panel" : "text-white")} data-testid="cash-net">
-                  {egp(o.cash.net)}
+                  <MoneyText>{egp(o.cash.net)}</MoneyText>
                 </span>
               </div>
               <p className="mt-2 text-[0.7rem] leading-relaxed text-on-panel-muted">ده الفرق بين اللي دخل واللي خرج فعلًا في الفترة — مش الربح، ومش رصيد الخزنة.</p>

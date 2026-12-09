@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import { newWorkLine, type GroupDraft } from "./order-draft";
 import { chip, MoneyInput } from "./order-form-parts";
 import { draftLinear, itemLineTotal } from "./order-items";
+import { MoneyText } from "@/components/ds/money-text";
 
 type Errors = Record<string, string>;
 
@@ -201,7 +202,7 @@ function WorkLine({
             </div>
             <div>
               <dt className="text-xs text-graphite">إجمالي السعر</dt>
-              <dd className="tabular font-display text-lg font-semibold" data-testid={`line-total-${index}`}>{total !== null ? formatMoney(total) : "—"}</dd>
+              <dd className="tabular font-display text-lg font-semibold" data-testid={`line-total-${index}`}><MoneyText>{total !== null ? formatMoney(total) : "—"}</MoneyText></dd>
             </div>
             {linear && !linear.ok && <p className="col-span-2 text-xs text-warning-ink">{linear.message}</p>}
             {linear?.ok && "legacy" in linear && (
@@ -234,7 +235,7 @@ function WorkLine({
           <p className="col-span-2 flex items-baseline justify-between rounded-xl bg-surface px-3 py-2 text-sm ring-1 ring-line">
             <span className="text-graphite">إجمالي السطر</span>
             <span className="tabular font-display text-base font-semibold" data-testid={`line-total-${index}`}>
-              {total !== null ? formatMoney(total) : "—"}
+              <MoneyText>{total !== null ? formatMoney(total) : "—"}</MoneyText>
             </span>
           </p>
         </div>

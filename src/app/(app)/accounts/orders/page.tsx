@@ -11,6 +11,7 @@ import { toCents } from "@/lib/money";
 import { formatOrderNumber } from "@/lib/orders/labels";
 import { cn } from "@/lib/utils";
 import { getOrderContributions } from "@/server/services/reports-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "تكاليف وهامش الأوردرات" };
 
@@ -65,10 +66,10 @@ export default async function OrderContributionPage(props: PageProps<"/accounts/
                     <StatusBadge status={r.status} />
                   </div>
                   <dl className="mt-3 grid grid-cols-4 gap-1 rounded-2xl bg-well px-1 py-2 text-center">
-                    <div><dt className="text-[0.66rem] text-graphite">السعر</dt><dd className="tabular font-display text-[0.82rem] font-semibold">{egp(r.price)}</dd></div>
-                    <div><dt className="text-[0.66rem] text-graphite">تكاليف</dt><dd className="tabular font-display text-[0.82rem] font-semibold text-amber-ink">{egp(r.directCosts)}</dd></div>
-                    <div><dt className="text-[0.66rem] text-graphite">عمالة</dt><dd className="tabular font-display text-[0.82rem] font-semibold text-rose-ink">{egp(r.labor)}</dd></div>
-                    <div><dt className="text-[0.66rem] text-graphite">الهامش</dt><dd className={cn("tabular font-display text-[0.82rem] font-semibold", c < 0n ? "text-red" : "text-green-ink")}>{egp(r.contribution)}</dd></div>
+                    <div><dt className="text-[0.66rem] text-graphite">السعر</dt><dd className="tabular font-display text-[0.82rem] font-semibold"><MoneyText>{egp(r.price)}</MoneyText></dd></div>
+                    <div><dt className="text-[0.66rem] text-graphite">تكاليف</dt><dd className="tabular font-display text-[0.82rem] font-semibold text-amber-ink"><MoneyText>{egp(r.directCosts)}</MoneyText></dd></div>
+                    <div><dt className="text-[0.66rem] text-graphite">عمالة</dt><dd className="tabular font-display text-[0.82rem] font-semibold text-rose-ink"><MoneyText>{egp(r.labor)}</MoneyText></dd></div>
+                    <div><dt className="text-[0.66rem] text-graphite">الهامش</dt><dd className={cn("tabular font-display text-[0.82rem] font-semibold", c < 0n ? "text-red" : "text-green-ink")}><MoneyText>{egp(r.contribution)}</MoneyText></dd></div>
                   </dl>
                   <p className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="text-graphite">{r.percent !== null ? `${r.percent}% من السعر` : "—"}</span>

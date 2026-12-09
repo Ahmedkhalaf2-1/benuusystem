@@ -37,6 +37,7 @@ import { DimensionChips, ItemOperationsCard } from "@/components/production/orde
 import { getOrderDetails } from "@/server/services/order-service";
 import { getOrderContributions } from "@/server/services/reports-service";
 import { Caveat, WARNING_LABELS } from "@/components/reports/report-ui";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "تفاصيل الأوردر" };
 
@@ -339,7 +340,7 @@ export default async function OrderDetailsPage(props: PageProps<"/orders/[id]">)
                   <li key={p.id} className="py-3">
                     <div className="flex items-start justify-between gap-3">
                       <div>
-                        <p className={cn("tabular font-display text-lg font-semibold", p.voided && "text-graphite line-through")}>{formatMoneyString(p.amount)}</p>
+                        <p className={cn("tabular font-display text-lg font-semibold", p.voided && "text-graphite line-through")}><MoneyText>{formatMoneyString(p.amount)}</MoneyText></p>
                         <p className="text-sm text-graphite">
                           {formatDateAr(p.paidAt)}، {PAYMENT_METHOD_LABELS[p.method]}
                           {p.isAdvance && "، مقدم"}

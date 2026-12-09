@@ -19,6 +19,7 @@ import { DesignPicker, type PickedDesign } from "./design-picker";
 import { OptionField } from "./option-field";
 import { QuickProduct } from "./quick-product";
 import type { ProductOption } from "@/server/services/product-preset-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 const DEPARTMENT_ICONS: Record<DepartmentKind, LucideIcon> = { EMBROIDERY: Layers, PRINTING: Printer, PAPER_PRINTING: ScrollText, MANUFACTURING: Factory, POINT_OF_SALE: Store };
 
@@ -407,7 +408,7 @@ export function ItemBuilder({
             </Field>
             <div className="rounded-xl bg-well px-3 py-2.5">
               <p className="text-xs text-graphite">إجمالي البند</p>
-              <p className="tabular font-display text-lg font-semibold">{line === null ? "—" : formatMoney(line)}</p>
+              <p className="tabular font-display text-lg font-semibold"><MoneyText>{line === null ? "—" : formatMoney(line)}</MoneyText></p>
             </div>
           </div>
 

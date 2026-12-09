@@ -17,6 +17,7 @@ import { centsToDecimalString, toCents } from "@/lib/money";
 import { formatOrderNumber } from "@/lib/orders/labels";
 import { cn } from "@/lib/utils";
 import { closeWarnings, getMonthlyClosing } from "@/server/services/profitability-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "قفل الشهر" };
 
@@ -60,7 +61,7 @@ function Row({ label, value, strong, minus, tone, testId, note }: { label: strin
         {note && <span className="block text-xs font-normal text-graphite">{note}</span>}
       </dt>
       <dd className={cn("tabular shrink-0 font-display", strong ? "text-lg font-semibold" : "font-medium", tone)} data-testid={testId}>
-        {egp(value)}
+        <MoneyText>{egp(value)}</MoneyText>
       </dd>
     </div>
   );
@@ -355,7 +356,7 @@ export default async function MonthlyClosingPage(props: PageProps<"/accounts/mon
                       {formatDateAr(e.date)} · اتدفع {egp(e.paid)}
                     </span>
                   </Link>
-                  <span className="tabular shrink-0 font-display font-semibold">{egp(e.amount)}</span>
+                  <span className="tabular shrink-0 font-display font-semibold"><MoneyText>{egp(e.amount)}</MoneyText></span>
                 </li>
               ))}
             </ul>

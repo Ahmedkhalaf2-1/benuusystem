@@ -9,6 +9,7 @@ import { toCents } from "@/lib/money";
 import { parsePeriod } from "@/lib/reports/period";
 import { cn } from "@/lib/utils";
 import { getCashFlow } from "@/server/services/reports-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "حركة الفلوس" };
 
@@ -38,7 +39,7 @@ export default async function CashFlowPage(props: PageProps<"/accounts/cash-flow
           <div key={m.id} className="rounded-2xl bg-panel-2 px-3 py-3 ring-1 ring-panel-line">
             <p className="text-[0.7rem] text-on-panel-muted">{m.label}</p>
             <p className={cn("tabular mt-1 font-display text-[1.05rem] font-semibold whitespace-nowrap sm:text-xl", m.tone)} data-testid={m.id}>
-              {egp(m.value)}
+              <MoneyText>{egp(m.value)}</MoneyText>
             </p>
           </div>
         ))}

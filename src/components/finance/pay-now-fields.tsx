@@ -11,6 +11,7 @@ import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS } from "@/lib/orders/labels";
 import { cn } from "@/lib/utils";
 import { ChoiceCards } from "./choice-cards";
 import { MoneyField } from "./money-field";
+import { MoneyText } from "@/components/ds/money-text";
 
 /**
  * "اتدفع؟" → مدفوع بالكامل / مدفوع جزء / آجل. Shows "دفعت كام؟" only for a
@@ -74,7 +75,7 @@ export function PayNowFields({
         <div className="flex items-center justify-between rounded-xl bg-brand-soft px-4 py-3">
           <span className="font-medium">لسه عليه كام؟</span>
           <span className={cn("text-2xl font-bold", left !== null && left < 0n ? "text-destructive" : "text-primary")} aria-live="polite">
-            {left !== null ? formatMoney(left) : "—"}
+            <MoneyText>{left !== null ? formatMoney(left) : "—"}</MoneyText>
           </span>
         </div>
       )}

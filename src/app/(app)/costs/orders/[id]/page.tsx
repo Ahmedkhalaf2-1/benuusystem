@@ -26,6 +26,7 @@ import { ProfitabilityPanel } from "@/components/finance/profitability-panel";
 import { COST_STATUS_LABELS } from "@/lib/finance/cost-review-labels";
 import { ItemCosts } from "@/components/costs/item-costs";
 import { getOrderItemCosts } from "@/server/services/item-cost-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "تكاليف الأوردر" };
 
@@ -101,21 +102,21 @@ export default async function OrderCostsPage(props: PageProps<"/costs/orders/[id
       <p className="flex items-baseline justify-between rounded-2xl bg-panel px-4 py-3 text-on-panel">
         <span className="text-sm text-on-panel-muted">إجمالي تكاليف الأوردر ({live.length} بند)</span>
         <span className="tabular font-display text-2xl font-semibold" data-testid="order-costs-total">
-          {formatMoneyString(centsToDecimalString(toCents(ws.totals.posted) + toCents(ws.totals.draft)))}
+          <MoneyText>{formatMoneyString(centsToDecimalString(toCents(ws.totals.posted) + toCents(ws.totals.draft)))}</MoneyText>
         </span>
       </p>
       <dl className="grid grid-cols-3 gap-1 rounded-2xl border border-line bg-surface py-3 text-center">
         <div>
           <dt className="text-xs text-graphite">متسجل على الموردين</dt>
-          <dd className="tabular font-display font-semibold" data-testid="costs-posted">{formatMoneyString(ws.totals.posted)}</dd>
+          <dd className="tabular font-display font-semibold" data-testid="costs-posted"><MoneyText>{formatMoneyString(ws.totals.posted)}</MoneyText></dd>
         </div>
         <div className="border-x border-hairline">
           <dt className="text-xs text-graphite">مسودات</dt>
-          <dd className="tabular font-display font-semibold text-warning-ink">{formatMoneyString(ws.totals.draft)}</dd>
+          <dd className="tabular font-display font-semibold text-warning-ink"><MoneyText>{formatMoneyString(ws.totals.draft)}</MoneyText></dd>
         </div>
         <div>
           <dt className="text-xs text-graphite">اتدفع للموردين</dt>
-          <dd className="tabular font-display font-semibold text-success-ink">{formatMoneyString(ws.totals.paid)}</dd>
+          <dd className="tabular font-display font-semibold text-success-ink"><MoneyText>{formatMoneyString(ws.totals.paid)}</MoneyText></dd>
         </div>
       </dl>
 
@@ -155,7 +156,7 @@ export default async function OrderCostsPage(props: PageProps<"/costs/orders/[id
                     {e.source === "inventory" && <span className="ms-1 rounded-full bg-violet-soft px-2 py-0.5 text-xs text-violet" data-testid="inventory-cost-badge">من المخزن — تلقائي</span>}
                     {suspects.has(e.id) && <span className="ms-1 rounded-full bg-warning-soft px-2 py-0.5 text-xs text-warning-ink">ممكن تكون متكررة مع المخزن</span>}
                   </p>
-                  <span className="tabular font-display font-semibold">{formatMoneyString(e.amount)}</span>
+                  <span className="tabular font-display font-semibold"><MoneyText>{formatMoneyString(e.amount)}</MoneyText></span>
                 </div>
                 <p className="mt-1 text-xs text-graphite">
                   {e.usageQuantity && `${e.usageQuantity} ${SALE_UNIT_LABELS[e.usageUnit ?? ""] ?? e.usageUnit}${e.usageUnitCost ? ` × ${formatMoneyString(e.usageUnitCost)}` : ""} · `}

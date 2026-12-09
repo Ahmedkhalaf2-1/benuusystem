@@ -20,6 +20,7 @@ import { formatMoneyString } from "@/lib/money";
 import { formatNumber } from "@/lib/numbers";
 import { cn } from "@/lib/utils";
 import { listExpenses } from "@/server/services/expense-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "المصاريف" };
 
@@ -130,18 +131,18 @@ export default async function ExpensesPage(props: PageProps<"/expenses">) {
         <div className="rounded-2xl bg-well px-3 py-3">
           <dt className="text-[0.7rem] font-semibold text-graphite">المصاريف المسجلة</dt>
           <dd className="tabular mt-1 whitespace-nowrap font-display text-base font-semibold sm:text-lg" data-testid="expenses-recorded">
-            {formatMoneyString(result.totals.recorded)}
+            <MoneyText>{formatMoneyString(result.totals.recorded)}</MoneyText>
           </dd>
         </div>
         <div className="px-3 py-3">
           <dt className="text-[0.7rem] text-graphite">اتدفع منها (كاش)</dt>
           <dd className="tabular mt-1 whitespace-nowrap font-display text-base font-semibold text-green-ink sm:text-lg" data-testid="expenses-paid">
-            {formatMoneyString(result.totals.paid)}
+            <MoneyText>{formatMoneyString(result.totals.paid)}</MoneyText>
           </dd>
         </div>
         <div className="px-3 py-3">
           <dt className="text-[0.7rem] text-graphite">لسه متدفعش</dt>
-          <dd className="tabular mt-1 whitespace-nowrap font-display text-base font-semibold text-amber-ink sm:text-lg">{formatMoneyString(result.totals.remaining)}</dd>
+          <dd className="tabular mt-1 whitespace-nowrap font-display text-base font-semibold text-amber-ink sm:text-lg"><MoneyText>{formatMoneyString(result.totals.remaining)}</MoneyText></dd>
         </div>
       </dl>
 
@@ -168,7 +169,7 @@ export default async function ExpensesPage(props: PageProps<"/expenses">) {
                     </p>
                   </div>
                   <div className="shrink-0 text-end">
-                    <p className={cn("tabular whitespace-nowrap font-display font-semibold", e.voided && "text-graphite line-through")}>{formatMoneyString(e.amount)}</p>
+                    <p className={cn("tabular whitespace-nowrap font-display font-semibold", e.voided && "text-graphite line-through")}><MoneyText>{formatMoneyString(e.amount)}</MoneyText></p>
                     <SettlementBadge status={e.status} voided={e.voided} />
                   </div>
                 </div>

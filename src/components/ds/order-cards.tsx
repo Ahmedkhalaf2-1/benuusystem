@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import type { OrderSummary } from "@/server/services/order-dto";
 import { dueText } from "./date-stamp";
 import { ProductionTrack } from "./production-track";
+import { MoneyText } from "@/components/ds/money-text";
 
 /** The product's own glyph — a garment, a phone case, or a parcel for anything else. */
 export function ProductIcon({ productType, className, strokeWidth = 1.8 }: { productType: string; className?: string; strokeWidth?: number }) {
@@ -45,7 +46,7 @@ export function OrderCard({ order, showMoney }: { order: OrderSummary; showMoney
         className="group block h-full rounded-2xl bg-surface p-4 border border-line transition-[transform,box-shadow] duration-200 ease-[var(--ease-out-expo)] hover:border-line-strong active:scale-[0.985]"
       >
         <div className="flex items-start gap-3">
-          <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-well text-violet">
+          <span className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-brand-soft text-brand-ink">
             <ProductIcon productType={order.productType} className="size-6" />
           </span>
           <div className="min-w-0 flex-1">
@@ -64,7 +65,7 @@ export function OrderCard({ order, showMoney }: { order: OrderSummary; showMoney
             اتسلم <b className="tabular font-display text-sm font-semibold text-ink">{formatNumber(prod.delivered)}</b> من {formatNumber(order.quantity)} {UNIT_LABELS[order.unit]}
           </span>
           <span className="flex items-center gap-3">
-            {showMoney && order.money && <span className="tabular font-semibold text-ink">{formatMoneyString(order.money.totalPrice)}</span>}
+            {showMoney && order.money && <span className="tabular font-semibold text-ink"><MoneyText>{formatMoneyString(order.money.totalPrice)}</MoneyText></span>}
             <DueChip order={order} />
           </span>
         </div>

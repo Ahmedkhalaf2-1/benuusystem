@@ -24,13 +24,13 @@ export function BottomNav({ mainKeys, canCreateOrder = false }: { mainKeys: stri
           aria-current={active ? "page" : undefined}
           className={cn(
             "group flex h-full flex-col items-center justify-center gap-0.5 text-[0.68rem] transition-colors",
-            active ? "font-bold text-violet" : "font-medium text-graphite hover:text-ink",
+            active ? "font-semibold text-brand" : "font-medium text-graphite hover:text-ink",
           )}
         >
           <span
             className={cn(
-              "flex h-8 w-12 items-center justify-center rounded-full transition-[background-color,transform] duration-300 ease-[var(--ease-out-expo)] group-active:scale-90",
-              active && "bg-violet-soft",
+              "flex h-8 w-12 items-center justify-center rounded-full transition-[background-color,transform] duration-200 ease-[var(--ease-out-expo)] group-active:scale-[0.88]",
+              active && "bg-brand-soft",
             )}
           >
             <Icon className="size-[1.3rem]" strokeWidth={active ? 2.3 : 1.8} aria-hidden="true" />
@@ -43,7 +43,7 @@ export function BottomNav({ mainKeys, canCreateOrder = false }: { mainKeys: stri
   return (
     <nav
       aria-label="التنقل الرئيسي"
-      className="fixed inset-x-3 bottom-[calc(0.6rem+env(safe-area-inset-bottom))] z-40 rounded-2xl border border-line bg-surface lg:hidden"
+      className="fixed inset-x-3 bottom-[calc(0.6rem+env(safe-area-inset-bottom))] z-40 rounded-[1.25rem] border border-line/80 bg-surface/90 shadow-[var(--elev-2)] backdrop-blur-xl backdrop-saturate-150 lg:hidden"
     >
       <ul
         className="mx-auto grid h-16 max-w-md"
@@ -55,7 +55,8 @@ export function BottomNav({ mainKeys, canCreateOrder = false }: { mainKeys: stri
             <Link
               href="/orders/new"
               aria-current={pathname === "/orders/new" ? "page" : undefined}
-              className="-mt-6 flex size-[3.6rem] items-center justify-center rounded-full bg-brand-solid text-white ring-4 ring-canvas transition-transform duration-200 active:scale-90"
+              data-fab
+              className="-mt-6 flex size-[3.6rem] items-center justify-center rounded-full bg-brand-solid text-white transition-transform duration-150 ease-out active:scale-[0.92]"
             >
               <Plus className="size-7" strokeWidth={2.5} aria-hidden="true" />
               <span className="sr-only">أوردر جديد</span>

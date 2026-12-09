@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import type { OrderCostSummary } from "@/server/services/cost-service";
 import { SettlementBadge } from "./settlement-badge";
 import { VoidRecordForm } from "./void-record-form";
+import { MoneyText } from "@/components/ds/money-text";
 
 /**
  * "تكاليف الأوردر": what this order cost, what of that is paid, what is still
@@ -45,19 +46,19 @@ export function OrderCostsSection({
         <div className="px-2.5 first:ps-0">
           <dt className="text-[0.72rem] text-graphite">إجمالي التكاليف</dt>
           <dd className="tabular mt-0.5 whitespace-nowrap font-display font-semibold" data-testid="costs-total">
-            {formatMoneyString(summary.totals.costs)}
+            <MoneyText>{formatMoneyString(summary.totals.costs)}</MoneyText>
           </dd>
         </div>
         <div className="px-2.5">
           <dt className="text-[0.72rem] text-graphite">اتدفع منها</dt>
           <dd className="tabular mt-0.5 whitespace-nowrap font-display font-semibold text-success-ink" data-testid="costs-paid">
-            {formatMoneyString(summary.totals.paid)}
+            <MoneyText>{formatMoneyString(summary.totals.paid)}</MoneyText>
           </dd>
         </div>
         <div className="px-2.5 last:pe-0">
           <dt className="text-[0.72rem] text-graphite">لسه متدفعش</dt>
           <dd className="tabular mt-0.5 whitespace-nowrap font-display font-semibold text-warning-ink" data-testid="costs-outstanding">
-            {formatMoneyString(summary.totals.outstanding)}
+            <MoneyText>{formatMoneyString(summary.totals.outstanding)}</MoneyText>
           </dd>
         </div>
       </dl>

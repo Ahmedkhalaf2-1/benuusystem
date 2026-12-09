@@ -10,6 +10,7 @@ import { todayDateString } from "@/lib/dates";
 import { EXPENSE_CATEGORY_LABELS } from "@/lib/finance/labels";
 import { cn } from "@/lib/utils";
 import { listRecurringExpenses } from "@/server/services/profitability-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "المصاريف الثابتة" };
 
@@ -38,7 +39,7 @@ export default async function RecurringExpensesPage(props: PageProps<"/expenses/
                     {r.endMonth ? ` لحد ${r.endMonth}` : ""} · اتسجل {r.generated} مرة{r.isActive ? "" : " · متوقف"}
                   </p>
                 </div>
-                <span className="tabular font-display font-semibold">{egp(r.amount)}</span>
+                <span className="tabular font-display font-semibold"><MoneyText>{egp(r.amount)}</MoneyText></span>
                 <RecurringToggle id={r.id} active={r.isActive} />
               </li>
             ))}

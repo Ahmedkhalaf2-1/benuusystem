@@ -26,6 +26,7 @@ import type { AssignableStaff, OrderAccessValue } from "@/lib/orders/visibility"
 import { suggestDepartmentId, type DepartmentOption } from "@/lib/departments/suggest";
 import { formatMeters, OTHER_VARIANT, variantLabel, WORK_KIND_CONFIG, WORK_KINDS, type WorkKind } from "@/lib/orders/work-kinds";
 import { WorkKindItems } from "./work-kind-items";
+import { MoneyText } from "@/components/ds/money-text";
 
 /** Owner only: «ظهور الأوردر للعمال» inside the form. `version` is the order's accessVersion (edit). */
 type AccessProps = { staff: AssignableStaff[]; initial: OrderAccessValue; version?: number };
@@ -643,7 +644,7 @@ export function OrderForm(props: Props) {
             <p className="mt-2 flex items-baseline justify-between px-1">
               <span className="font-semibold">إجمالي الأوردر</span>
               <span className="tabular font-display text-2xl font-semibold" data-testid="order-total" aria-live="polite">
-                {money.total !== null ? formatMoney(money.total) : "—"}
+                <MoneyText>{money.total !== null ? formatMoney(money.total) : "—"}</MoneyText>
               </span>
             </p>
             {errors.totalPrice && <p className="mt-1 text-sm text-red">{errors.totalPrice}</p>}
@@ -764,14 +765,14 @@ export function OrderForm(props: Props) {
             <div className="flex items-baseline gap-2 py-1.5">
               <dt className="text-on-panel-muted">المدفوع لحد دلوقتي</dt>
               <span className="flex-1" aria-hidden="true" />
-              <dd className="tabular font-display font-medium">{formatMoney(toCents(props.paid))}</dd>
+              <dd className="tabular font-display font-medium"><MoneyText>{formatMoney(toCents(props.paid))}</MoneyText></dd>
             </div>
           )}
           <div className="flex items-baseline gap-2 py-1.5">
             <dt className="text-sm text-on-panel-muted">المتبقي على العميل</dt>
             <span className="flex-1" aria-hidden="true" />
             <dd className={cn("tabular font-display text-2xl font-semibold", money.remaining !== null && money.remaining < 0n ? "text-panel-danger" : "text-panel-success")} aria-live="polite">
-              {money.remaining !== null ? formatMoney(money.remaining) : "—"}
+              <MoneyText>{money.remaining !== null ? formatMoney(money.remaining) : "—"}</MoneyText>
             </dd>
           </div>
         </dl>

@@ -11,6 +11,7 @@ import { MonthPicker } from "@/components/period/month-picker";
 import { currentMonthKey, previousMonthKey, resolveMonth } from "@/lib/period/month";
 import { formatMoneyString } from "@/lib/money";
 import { orNotFound } from "../load";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "شغل القسم" };
 
@@ -48,7 +49,7 @@ export default async function DepartmentDashboardPage(props: PageProps<"/departm
             {figures.map((f) => (
               <div key={f.label} className="rounded-2xl border border-line bg-surface p-3">
                 <dt className="text-xs text-graphite">{f.label}</dt>
-                <dd className="tabular font-display text-lg font-semibold">{f.value === "—" ? "—" : formatMoneyString(f.value)}</dd>
+                <dd className="tabular font-display text-lg font-semibold"><MoneyText>{f.value === "—" ? "—" : formatMoneyString(f.value)}</MoneyText></dd>
               </div>
             ))}
           </dl>

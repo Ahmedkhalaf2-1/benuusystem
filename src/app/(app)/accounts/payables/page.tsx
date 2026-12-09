@@ -10,6 +10,7 @@ import { formatDateAr } from "@/lib/dates";
 import { COST_CATEGORY_LABELS, EXPENSE_CATEGORY_LABELS } from "@/lib/finance/labels";
 import { formatOrderNumber } from "@/lib/orders/labels";
 import { getPayables } from "@/server/services/reports-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "علينا للموردين" };
 
@@ -26,15 +27,15 @@ export default async function PayablesPage(props: PageProps<"/accounts/payables"
       <section className="grid grid-cols-3 gap-2 rounded-2xl bg-surface p-1.5 border border-line">
         <div className="rounded-2xl bg-blue-soft px-3 py-3">
           <p className="text-[0.7rem] font-semibold text-blue-ink">للموردين</p>
-          <p className="tabular mt-1 font-display text-base font-semibold sm:text-lg" data-testid="pay-suppliers">{egp(p.supplierTotal)}</p>
+          <p className="tabular mt-1 font-display text-base font-semibold sm:text-lg" data-testid="pay-suppliers"><MoneyText>{egp(p.supplierTotal)}</MoneyText></p>
         </div>
         <div className="px-3 py-3">
           <p className="text-[0.7rem] text-graphite">مصاريف متدفعتش</p>
-          <p className="tabular mt-1 font-display text-base font-semibold sm:text-lg">{egp(p.unpaidExpensesTotal)}</p>
+          <p className="tabular mt-1 font-display text-base font-semibold sm:text-lg"><MoneyText>{egp(p.unpaidExpensesTotal)}</MoneyText></p>
         </div>
         <div className="px-3 py-3">
           <p className="text-[0.7rem] text-graphite">تكاليف من غير مورد</p>
-          <p className="tabular mt-1 font-display text-base font-semibold sm:text-lg">{egp(p.unpaidCostsTotal)}</p>
+          <p className="tabular mt-1 font-display text-base font-semibold sm:text-lg"><MoneyText>{egp(p.unpaidCostsTotal)}</MoneyText></p>
         </div>
       </section>
 
@@ -50,7 +51,7 @@ export default async function PayablesPage(props: PageProps<"/accounts/payables"
                   <div className="flex items-center justify-between gap-3">
                     <span className="truncate font-semibold">{s.name}</span>
                     <span className="flex items-center gap-1.5">
-                      <b className="tabular font-display text-blue-ink">{egp(s.outstanding)}</b>
+                      <b className="tabular font-display text-blue-ink"><MoneyText>{egp(s.outstanding)}</MoneyText></b>
                       <ChevronLeft className="size-4 text-graphite" aria-hidden="true" />
                     </span>
                   </div>
@@ -76,7 +77,7 @@ export default async function PayablesPage(props: PageProps<"/accounts/payables"
                       <span dir="ltr">{formatOrderNumber(c.order.number)}</span> {c.order.title} · {formatDateAr(c.date)}
                     </span>
                   </span>
-                  <b className="tabular shrink-0 font-display">{egp(c.remaining)}</b>
+                  <b className="tabular shrink-0 font-display"><MoneyText>{egp(c.remaining)}</MoneyText></b>
                 </Link>
               </li>
             ))}
@@ -94,7 +95,7 @@ export default async function PayablesPage(props: PageProps<"/accounts/payables"
                     <span className="block truncate font-semibold">{EXPENSE_CATEGORY_LABELS[e.category]}{e.description && ` — ${e.description}`}</span>
                     <span className="block text-xs text-graphite">{formatDateAr(e.date)}</span>
                   </span>
-                  <b className="tabular shrink-0 font-display">{egp(e.remaining)}</b>
+                  <b className="tabular shrink-0 font-display"><MoneyText>{egp(e.remaining)}</MoneyText></b>
                 </Link>
               </li>
             ))}

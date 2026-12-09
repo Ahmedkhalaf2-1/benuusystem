@@ -142,11 +142,11 @@
   color-scheme: light;
   --viz-1: #2864c5;
   --viz-2: #c4552d;
-  --background: #f6f8fb; /* pearl */
+  --background: #f3f5f9; /* pearl, cool */
   --surface: #ffffff;
   --well: #f1f4f8;
   --elevated: #ffffff;
-  --border: #e1e6ec;
+  --border: #e3e7ee;
   --border-strong: #c3cad4;
   --input: #cfd6df;
   --track: #e4e9ef;
@@ -156,9 +156,9 @@
   --muted-foreground: #565e6b;
   --muted: #eef1f5;
 
-  --panel: #171a20;
-  --panel-2: #222731;
-  --panel-line: #363d48; /* gunmetal */
+  --panel: #121826; /* deep navy graphite */
+  --panel-2: #1b2334;
+  --panel-line: #2c3649; /* gunmetal */
   --on-panel: #f6f8fb;
   --on-panel-muted: #b9c0ca; /* silver */
   --panel-success: #74d39f;
@@ -186,6 +186,9 @@
   --success-solid: #1e7a45;
 
   --ring: rgb(40 100 197 / 0.45);
+  --elev-1: 0 1px 2px rgb(16 24 40 / 0.04), 0 2px 8px -2px rgb(16 24 40 / 0.06);
+  --elev-2: 0 1px 2px rgb(16 24 40 / 0.05), 0 10px 28px -10px rgb(16 24 40 / 0.18);
+  --elev-brand: inset 0 1px 0 rgb(255 255 255 / 0.18), 0 1px 2px rgb(20 52 120 / 0.25), 0 6px 16px -6px rgb(40 100 197 / 0.55);
   --radius: 0.75rem;
   --selection: #c9dbf6;
 }
@@ -195,9 +198,9 @@
   color-scheme: dark;
   --viz-1: #5b8fe8;
   --viz-2: #d9734a;
-  --background: #12151b;
-  --surface: #1c212a;
-  --well: #171b22;
+  --background: #0f1218;
+  --surface: #181d26;
+  --well: #10141b;
   --elevated: #252b35;
   --border: #343c48;
   --border-strong: #4a5462;
@@ -239,6 +242,9 @@
   --success-solid: #1e7a45;
 
   --ring: rgb(111 160 244 / 0.5);
+  --elev-1: inset 0 1px 0 rgb(255 255 255 / 0.035);
+  --elev-2: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 12px 32px -12px rgb(0 0 0 / 0.6);
+  --elev-brand: inset 0 1px 0 rgb(255 255 255 / 0.16), 0 6px 18px -8px rgb(47 111 216 / 0.6);
   --selection: #2a4a7d;
 }
 
@@ -364,6 +370,43 @@ select:not([multiple]):not([size]) {
 .dark select:not([multiple]):not([size]) {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23a8b1bf' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
+/*
+ * Material. Cards (rounded-2xl surfaces with a border) sit on the canvas with a
+ * whisper of elevation; primary sapphire actions get a gentle top light and a
+ * soft tinted shadow. Flat elements (chips, inputs, progress) stay flat.
+ */
+.rounded-2xl.bg-surface.border,
+.rounded-3xl.bg-surface.border {
+  box-shadow: var(--elev-1);
+}
+[data-slot="card"] {
+  box-shadow: 0 0 0 1px var(--border), var(--elev-1);
+}
+a.rounded-2xl.bg-surface.border,
+a[class*="rounded-2xl"][class*="bg-surface"] {
+  transition: box-shadow 150ms ease-out, border-color 150ms ease-out, transform 150ms ease-out;
+}
+@media (hover: hover) {
+  a.rounded-2xl.bg-surface.border:hover {
+    box-shadow: var(--elev-2);
+  }
+}
+a.bg-brand-solid,
+button.bg-brand-solid,
+[data-slot="button"].bg-primary {
+  background-image: linear-gradient(180deg, rgb(255 255 255 / 0.12), rgb(255 255 255 / 0) 60%);
+  box-shadow: var(--elev-brand);
+}
+.stage .bg-panel-2 {
+  background-color: rgb(255 255 255 / 0.05);
+}
+.stage a.bg-panel-2:hover {
+  background-color: rgb(255 255 255 / 0.09);
+}
+/* The tab bar's raised «+»: canvas ring separating it from the bar, then the brand depth. */
+a[data-fab].bg-brand-solid {
+  box-shadow: 0 0 0 4px var(--background), var(--elev-brand);
+}
 /* Installed app: no rubber-band bounce of the whole page behind fixed bars. */
 @media (display-mode: standalone) {
   html,
@@ -404,6 +447,10 @@ select:not([multiple]):not([size]) {
 /* The strong panel (formerly the violet stage): solid graphite, no texture. */
 @utility stage {
   background-color: var(--panel);
+  background-image:
+    radial-gradient(110% 95% at 0% 0%, rgb(56 118 230 / 0.34) 0%, rgb(56 118 230 / 0) 58%),
+    linear-gradient(180deg, rgb(255 255 255 / 0.03), rgb(255 255 255 / 0));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.07), var(--elev-2);
   color: var(--on-panel);
 }
 @utility hatch {

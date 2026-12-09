@@ -13,6 +13,7 @@ import { formatMoneyString, toCents } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import { jobLabel } from "@/lib/workers/labels";
 import { listWorkers } from "@/server/services/worker-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "العمال" };
 
@@ -88,7 +89,7 @@ export default async function WorkersPage(props: PageProps<"/workers">) {
                 {w.pay && (
                   <div className="shrink-0 text-end">
                     <p className="text-[0.7rem] text-muted-foreground">المتبقي له</p>
-                    <p className="tabular whitespace-nowrap font-display font-semibold text-violet">{formatMoneyString(w.pay.owed)}</p>
+                    <p className="tabular whitespace-nowrap font-display font-semibold text-violet"><MoneyText>{formatMoneyString(w.pay.owed)}</MoneyText></p>
                     {toCents(w.pay.advanceOutstanding) > 0n && (
                       <p className="text-[0.7rem] text-amber-ink">عليه سلفة {formatMoneyString(w.pay.advanceOutstanding)}</p>
                     )}

@@ -14,6 +14,7 @@ import { formatOrderNumber, PAYMENT_METHOD_LABELS } from "@/lib/orders/labels";
 import { requireDepartment } from "@/server/services/department-access";
 import { getDepartmentSettlements, getMySettlement, type SettlementTotals } from "@/server/services/partner-settlement-service";
 import { orNotFound } from "../../load";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "حساب التسوية" };
 
@@ -22,15 +23,15 @@ function Totals({ totals }: { totals: SettlementTotals }) {
     <dl className="grid grid-cols-3 gap-1 rounded-2xl bg-well py-3 text-center">
       <div>
         <dt className="text-xs text-graphite">المستحق</dt>
-        <dd className="tabular font-display font-semibold" data-testid="settlement-payable">{formatMoneyString(totals.payable)}</dd>
+        <dd className="tabular font-display font-semibold" data-testid="settlement-payable"><MoneyText>{formatMoneyString(totals.payable)}</MoneyText></dd>
       </div>
       <div className="border-x border-hairline">
         <dt className="text-xs text-graphite">اتدفع</dt>
-        <dd className="tabular font-display font-semibold text-success-ink">{formatMoneyString(totals.paid)}</dd>
+        <dd className="tabular font-display font-semibold text-success-ink"><MoneyText>{formatMoneyString(totals.paid)}</MoneyText></dd>
       </div>
       <div>
         <dt className="text-xs text-graphite">الباقي</dt>
-        <dd className="tabular font-display font-semibold text-violet" data-testid="settlement-remaining">{formatMoneyString(totals.remaining)}</dd>
+        <dd className="tabular font-display font-semibold text-violet" data-testid="settlement-remaining"><MoneyText>{formatMoneyString(totals.remaining)}</MoneyText></dd>
       </div>
     </dl>
   );

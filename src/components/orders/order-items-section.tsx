@@ -5,6 +5,7 @@ import { formatNumber } from "@/lib/numbers";
 import { OPERATION_LABELS, placementsText } from "@/lib/orders/labels";
 import type { OrderDetails } from "@/server/services/order-service";
 import { SALE_UNIT_LABELS } from "@/lib/orders/work-kinds";
+import { MoneyText } from "@/components/ds/money-text";
 
 /**
  * The order's items («البنود») with their designs. Physical quantity is the
@@ -36,7 +37,7 @@ export function OrderItemsList({ order, unitLabel }: { order: OrderDetails; unit
             </div>
             {money && priced && g.unitPrice != null && g.lineTotal != null && (
               <div className="shrink-0 text-end">
-                <p className="tabular font-display font-semibold">{formatMoneyString(g.lineTotal)}</p>
+                <p className="tabular font-display font-semibold"><MoneyText>{formatMoneyString(g.lineTotal)}</MoneyText></p>
                 <p className="tabular text-xs text-graphite">
                   {formatNumber(g.quantity)} × {formatMoneyString(g.unitPrice)}
                 </p>
@@ -120,7 +121,7 @@ export function OrderItemsList({ order, unitLabel }: { order: OrderDetails; unit
       {money && priced && (
         <p className="flex items-baseline justify-between px-1 text-sm">
           <span className="text-graphite">مجموع البنود = إجمالي الأوردر</span>
-          <span className="tabular font-display font-semibold">{formatMoneyString(money.totalPrice)}</span>
+          <span className="tabular font-display font-semibold"><MoneyText>{formatMoneyString(money.totalPrice)}</MoneyText></span>
         </p>
       )}
       {money && !priced && <p className="px-1 text-xs text-graphite">أوردر متسعّر بسعر إجمالي واحد ({formatMoneyString(money.totalPrice)})، من غير سعر لكل بند.</p>}

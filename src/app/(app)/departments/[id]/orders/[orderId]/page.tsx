@@ -17,6 +17,7 @@ import { getDepartmentOrder } from "@/server/services/department-service";
 import { getDepartmentOperations } from "@/server/services/production-flow-service";
 import { ItemOperationsCard } from "@/components/production/order-operations";
 import { orNotFound } from "../../../load";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "شغل القسم في الأوردر" };
 
@@ -181,7 +182,7 @@ export default async function DepartmentOrderPage(props: PageProps<"/departments
           <dl className="divide-y divide-hairline rounded-2xl bg-well px-4 text-sm">
             <div className="flex items-baseline justify-between py-2.5">
               <dt className="font-semibold">قيمة شغل القسم</dt>
-              <dd className="tabular font-display text-lg font-semibold">{formatMoneyString(view.money.value)}</dd>
+              <dd className="tabular font-display text-lg font-semibold"><MoneyText>{formatMoneyString(view.money.value)}</MoneyText></dd>
             </div>
             {view.money.collected !== undefined && view.money.status && (
               <>

@@ -26,6 +26,7 @@ import { DesignPicker, type PickedDesign } from "./design-picker";
 import { groupPayload, itemRef, removeItem as removeDraftItem, invoicePreviewTotal, itemLinePreview, newItemDraft, toCreatePayload, toUpdatePayload, type InvoiceDraft, type ItemDraft } from "./draft";
 import { ItemBuilder, type BuilderContext } from "./item-builder";
 import type { ProductOption } from "@/server/services/product-preset-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 type Common = {
   initial: InvoiceDraft;
@@ -432,7 +433,7 @@ export function InvoiceOrderForm(props: Props) {
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="text-xs text-graphite">إجمالي الفاتورة (السيرفر بيحسبه)</p>
-              <p className="tabular font-display text-xl font-semibold">{total === null ? "—" : formatMoney(total)}</p>
+              <p className="tabular font-display text-xl font-semibold"><MoneyText>{total === null ? "—" : formatMoney(total)}</MoneyText></p>
             </div>
             <Button type="submit" size="lg" disabled={pending} className="min-w-40">
               {pending && <Loader2 className="size-5 animate-spin" aria-hidden="true" />}

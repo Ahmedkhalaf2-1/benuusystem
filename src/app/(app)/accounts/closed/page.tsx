@@ -12,6 +12,7 @@ import { formatOrderNumber } from "@/lib/orders/labels";
 import { currentMonthKey, previousMonthKey, resolveMonth } from "@/lib/period/month";
 import { cn } from "@/lib/utils";
 import { getAccountingView } from "@/server/services/accounting-view-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "الحسابات — أوردرات تكاليفها مقفولة" };
 
@@ -33,7 +34,7 @@ export default async function ClosedOrdersAccountingPage(props: PageProps<"/acco
   const card = (label: string, value: string, hint: string, tone = "") => (
     <div className="rounded-2xl border border-line bg-surface p-3">
       <dt className="text-xs text-graphite">{label}</dt>
-      <dd className={cn("tabular font-display text-lg font-semibold", tone)}>{formatMoneyString(value)}</dd>
+      <dd className={cn("tabular font-display text-lg font-semibold", tone)}><MoneyText>{formatMoneyString(value)}</MoneyText></dd>
       <p className="text-[0.7rem] leading-snug text-graphite">{hint}</p>
     </div>
   );
@@ -43,7 +44,7 @@ export default async function ClosedOrdersAccountingPage(props: PageProps<"/acco
       <MonthPicker value={month.key} current={currentMonthKey()} previous={previousMonthKey()} recorded={months.map((m) => m.m)} />
       <section className="rounded-2xl bg-panel p-5 text-on-panel" data-testid="gross-summary">
         <p className="text-sm text-on-panel-muted">مجمل الربح — {month.label}</p>
-        <p className={cn("tabular font-display text-[2.2rem] leading-tight font-semibold", toCents(s.grossProfit) < 0n ? "text-red" : "text-panel-success")}>{formatMoneyString(s.grossProfit)}</p>
+        <p className={cn("tabular font-display text-[2.2rem] leading-tight font-semibold", toCents(s.grossProfit) < 0n ? "text-red" : "text-panel-success")}><MoneyText>{formatMoneyString(s.grossProfit)}</MoneyText></p>
         <p className="text-sm text-on-panel-muted">
           مبيعات {formatMoneyString(s.sales)} − تكاليف مباشرة {formatMoneyString(s.costs)} · هامش {s.grossMargin === null ? "—" : `${s.grossMargin}%`} · {view.orders.length} أوردر
         </p>

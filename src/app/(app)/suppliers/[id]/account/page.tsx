@@ -15,6 +15,7 @@ import { formatOrderNumber, PAYMENT_METHOD_LABELS } from "@/lib/orders/labels";
 import { getSupplierStatement } from "@/server/services/supplier-account-service";
 import { listAccountOptions } from "@/server/services/treasury-service";
 import { redirect } from "next/navigation";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "حساب المورد" };
 
@@ -50,7 +51,7 @@ export default async function SupplierAccountPage(props: PageProps<"/suppliers/[
         ].map(([l, v]) => (
           <div key={l} className="rounded-2xl border border-line bg-surface p-3 text-center">
             <p className="text-xs text-graphite">{l}</p>
-            <p className="tabular mt-1 font-display text-lg font-semibold">{formatMoneyString(v!)}</p>
+            <p className="tabular mt-1 font-display text-lg font-semibold"><MoneyText>{formatMoneyString(v!)}</MoneyText></p>
           </div>
         ))}
       </section>

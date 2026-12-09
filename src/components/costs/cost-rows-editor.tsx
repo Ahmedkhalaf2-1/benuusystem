@@ -13,6 +13,7 @@ import { parseQuantity, usageTotalCents } from "@/lib/finance/usage";
 import { formatMoney, parseMoney } from "@/lib/money";
 import { SALE_UNITS } from "@/lib/orders/work-kinds";
 import { newRequestId } from "@/lib/request-id";
+import { MoneyText } from "@/components/ds/money-text";
 
 type Option = { id: string; name: string };
 type ItemOption = { id: string; label: string };
@@ -195,7 +196,7 @@ export function CostRowsEditor({ orderId, items, suppliers, today }: { orderId: 
             <p className="flex items-baseline justify-between rounded-xl bg-well px-3 py-2 text-sm" aria-live="polite">
               <span className="text-graphite">إجمالي البند</span>
               <span className="tabular font-display font-semibold" data-testid={`cost-row-total-${i}`}>
-                {t === null ? "—" : formatMoney(t)}
+                <MoneyText>{t === null ? "—" : formatMoney(t)}</MoneyText>
               </span>
             </p>
           </fieldset>
@@ -213,7 +214,7 @@ export function CostRowsEditor({ orderId, items, suppliers, today }: { orderId: 
 
       <p className="flex items-baseline justify-between rounded-2xl bg-panel px-4 py-3 text-on-panel">
         <span className="text-sm text-on-panel-muted">إجمالي البنود الجديدة ({rows.length})</span>
-        <span className="tabular font-display text-xl font-semibold">{sum === null ? "—" : formatMoney(sum)}</span>
+        <span className="tabular font-display text-xl font-semibold"><MoneyText>{sum === null ? "—" : formatMoney(sum)}</MoneyText></span>
       </p>
       <FormMessage message={message} />
       <Button type="submit" disabled={pending} className="h-12 w-full rounded-xl">

@@ -20,6 +20,7 @@ import { jobLabel, WORK_TYPE_LABELS, WORK_UNIT_LABELS, WORKER_PAYMENT_TYPE_LABEL
 import { getWorkerDetails } from "@/server/services/labor-service";
 import { workerAccountAction } from "@/app/(app)/account/actions";
 import { ActionForm, Inline, inputClass } from "@/components/inventory/action-form";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "العامل" };
 
@@ -211,13 +212,13 @@ export default async function WorkerPage(props: PageProps<"/workers/[id]">) {
             <div className="rounded-2xl bg-violet-soft p-3">
               <p className="text-xs text-violet">المتبقي له</p>
               <p className="tabular mt-1 whitespace-nowrap font-display text-xl font-semibold text-violet" data-testid="worker-owed">
-                {formatMoneyString(w.pay.owed)}
+                <MoneyText>{formatMoneyString(w.pay.owed)}</MoneyText>
               </p>
             </div>
             <div className="rounded-2xl bg-amber-soft p-3">
               <p className="text-xs text-amber-ink">سلف لسه متخصمتش</p>
               <p className="tabular mt-1 whitespace-nowrap font-display text-xl font-semibold text-amber-ink" data-testid="worker-advance">
-                {formatMoneyString(w.pay.advanceOutstanding)}
+                <MoneyText>{formatMoneyString(w.pay.advanceOutstanding)}</MoneyText>
               </p>
             </div>
           </div>

@@ -8,6 +8,7 @@ import { formatDateAr } from "@/lib/dates";
 import { formatMoney, toCents } from "@/lib/money";
 import { periodParams, type Period } from "@/lib/reports/period";
 import { cn } from "@/lib/utils";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const CASH_LABELS = {
   customers: "دفعات العملاء",
@@ -147,7 +148,7 @@ export function ShareRow({
     <>
       <div className="flex items-baseline justify-between gap-3">
         <span className="font-semibold">{label}</span>
-        <span className="tabular font-display font-semibold whitespace-nowrap">{egp(amount)}</span>
+        <span className="tabular font-display font-semibold whitespace-nowrap"><MoneyText>{egp(amount)}</MoneyText></span>
       </div>
       <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-track">
         <span className={cn("block h-full rounded-full", tone)} style={{ width: `${share ? Math.min(100, Number(share)) : 0}%` }} />

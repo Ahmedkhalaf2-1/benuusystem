@@ -12,6 +12,7 @@ import { formatMoneyString } from "@/lib/money";
 import { formatNumber } from "@/lib/numbers";
 import { cn } from "@/lib/utils";
 import { getDepartmentsOverview, listMyDepartments } from "@/server/services/department-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "الأقسام" };
 
@@ -109,7 +110,7 @@ export default async function DepartmentsPage() {
               <dl className="mt-auto space-y-1 text-sm">
                 <div className="flex items-baseline justify-between">
                   <dt className="text-graphite">قيمة الشغل</dt>
-                  <dd className="tabular font-display font-semibold">{formatMoneyString(d.stats.money.workValue)}</dd>
+                  <dd className="tabular font-display font-semibold"><MoneyText>{formatMoneyString(d.stats.money.workValue)}</MoneyText></dd>
                 </div>
                 <div className="flex items-baseline justify-between">
                   <dt className="text-graphite">تحصيل موزّع</dt>

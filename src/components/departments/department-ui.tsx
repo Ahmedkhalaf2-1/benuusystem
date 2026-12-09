@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { WORK_STATUS_LABELS, type ItemWorkStatus } from "@/lib/departments/labels";
 import type { ShareStatus } from "@/lib/finance/allocation";
 import type { CollectionHistoryRow, DepartmentActivity, DepartmentMoney, DepartmentOrderRow, DepartmentStats } from "@/server/services/department-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 /** Department screens: built only from department-scoped DTOs (never whole-order data). */
 
@@ -104,7 +105,7 @@ export function DepartmentMoneyPanel({ money }: { money: DepartmentMoney }) {
         <div className="flex items-baseline justify-between gap-3 py-2.5">
           <dt className="text-sm text-graphite">قيمة شغل القسم</dt>
           <dd className="tabular font-display text-xl font-semibold" data-testid="dept-work-value">
-            {formatMoneyString(money.workValue)}
+            <MoneyText>{formatMoneyString(money.workValue)}</MoneyText>
           </dd>
         </div>
         {c && (

@@ -6,6 +6,7 @@ import { decimalToMilli, formatStock } from "@/lib/inventory/config";
 import { formatMoneyString } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import type { OrderItemCosts } from "@/server/services/item-cost-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 type Ref = { id: string; name: string };
 
@@ -63,7 +64,7 @@ export function ItemCosts({
           ].map(([k, v]) => (
             <div key={k}>
               <dt className="text-xs text-graphite">{k}</dt>
-              <dd className="tabular font-display font-semibold">{k === "الهامش" ? v : formatMoneyString(v!)}</dd>
+              <dd className="tabular font-display font-semibold"><MoneyText>{k === "الهامش" ? v : formatMoneyString(v!)}</MoneyText></dd>
             </div>
           ))}
         </dl>

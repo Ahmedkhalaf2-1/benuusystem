@@ -15,6 +15,7 @@ import { listPurchases } from "@/server/services/operations-inventory-service";
 import { MonthPicker } from "@/components/period/month-picker";
 import { currentMonthKey, previousMonthKey, resolveMonth } from "@/lib/period/month";
 import { Plus } from "lucide-react";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "المشتريات" };
 
@@ -60,7 +61,7 @@ export default async function PurchasesPage(props: PageProps<"/inventory/purchas
       <section className="space-y-3 rounded-2xl border border-line bg-surface p-4" data-testid="purchase-history">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display font-semibold">سجل المشتريات — {month.label}</h2>
-          {costs && <span className="tabular text-sm font-semibold">{formatMoneyString(monthTotal.toFixed(2))}</span>}
+          {costs && <span className="tabular text-sm font-semibold"><MoneyText>{formatMoneyString(monthTotal.toFixed(2))}</MoneyText></span>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <MonthPicker value={month.key} current={currentMonthKey()} previous={previousMonthKey()} recorded={months.map((m) => m.m)} />

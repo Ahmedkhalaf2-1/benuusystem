@@ -14,6 +14,7 @@ import { newDesignDraft, type DesignDraft, type GroupDraft } from "./order-draft
 import { spansDepartments, type DepartmentOption } from "@/lib/departments/suggest";
 import { chip, MoneyInput, OperationPicker } from "./order-form-parts";
 import { SizeGrid } from "./size-grid";
+import { MoneyText } from "@/components/ds/money-text";
 
 type Errors = Record<string, string>;
 
@@ -206,7 +207,7 @@ export function ItemCard({
         <p className="flex items-baseline justify-between rounded-xl bg-surface px-3 py-2 text-sm ring-1 ring-line">
           <span className="text-graphite">إجمالي البند</span>
           <span className="tabular font-display text-base font-semibold" data-testid={`line-total-${index}`}>
-            {lineTotal !== null ? formatMoney(lineTotal) : "—"}
+            <MoneyText>{lineTotal !== null ? formatMoney(lineTotal) : "—"}</MoneyText>
           </span>
         </p>
       )}

@@ -19,6 +19,7 @@ import { formatOrderNumber } from "@/lib/orders/labels";
 import { DEPARTMENT_KINDS, type DepartmentKind } from "@/lib/orders/services";
 import { cn } from "@/lib/utils";
 import { getDashboard, type Dashboard, type Kpi, type MoneyKpi, type UnitQty } from "@/server/services/dashboard-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "الرئيسية" };
 
@@ -72,7 +73,7 @@ function MoneyCard({ k }: { k: MoneyKpi }) {
         <span className="text-[0.78rem] leading-snug text-graphite">{k.label}</span>
         <Basis basis={k.basis} />
       </span>
-      <span className={cn("tabular font-display text-[1.2rem] leading-tight font-semibold", k.tone ? TONE[k.tone] : "")}>{numeric ? formatMoneyString(k.value) : k.value}</span>
+      <span className={cn("tabular font-display text-[1.2rem] leading-tight font-semibold", k.tone ? TONE[k.tone] : "")}><MoneyText>{numeric ? formatMoneyString(k.value) : k.value}</MoneyText></span>
       {k.note && <span className="text-[0.7rem] leading-snug text-graphite">{k.note}</span>}
     </>
   );

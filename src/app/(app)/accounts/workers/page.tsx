@@ -9,6 +9,7 @@ import { formatDateAr } from "@/lib/dates";
 import { formatMoney, toCents } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import { getWorkerObligations } from "@/server/services/reports-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "أجور العمال" };
 
@@ -22,7 +23,7 @@ export default async function WorkerObligationsPage() {
 
       <section className="rounded-2xl bg-panel p-5 text-on-panel">
         <p className="text-sm text-on-panel-muted">مستحقات العمال (اتكسبت ولسه متدفعتش)</p>
-        <p className="tabular font-display text-[2rem] leading-tight font-semibold" data-testid="w-owed">{egp(t.owedToWorkers)}</p>
+        <p className="tabular font-display text-[2rem] leading-tight font-semibold" data-testid="w-owed"><MoneyText>{egp(t.owedToWorkers)}</MoneyText></p>
         <dl className="mt-4 grid grid-cols-3 gap-2 text-sm">
           {[
             { l: "اتكسب يوميات", v: t.earned },
@@ -31,7 +32,7 @@ export default async function WorkerObligationsPage() {
           ].map((x) => (
             <div key={x.l} className="rounded-2xl bg-panel-2 px-3 py-2.5 ring-1 ring-panel-line">
               <dt className="text-[0.7rem] text-on-panel-muted">{x.l}</dt>
-              <dd className="tabular font-display font-semibold">{egp(x.v)}</dd>
+              <dd className="tabular font-display font-semibold"><MoneyText>{egp(x.v)}</MoneyText></dd>
             </div>
           ))}
         </dl>

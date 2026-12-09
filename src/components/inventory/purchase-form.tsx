@@ -12,6 +12,7 @@ import { normalizeDigits } from "@/lib/numbers";
 import { newRequestId } from "@/lib/request-id";
 import { cn } from "@/lib/utils";
 import { inputClass } from "./action-form";
+import { MoneyText } from "@/components/ds/money-text";
 
 type Product = { id: string; name: string; unit: string; sizes: string[]; departmentId: string | null; defaultSupplierId: string | null; variant: string | null };
 type Ref = { id: string; name: string };
@@ -139,7 +140,7 @@ export function PurchaseForm({ products, departments, suppliers, accounts, today
         <div className="flex flex-col justify-end rounded-xl bg-well px-4 py-2.5">
           <span className="text-xs text-graphite">الإجمالي (محسوب)</span>
           <span className="tabular font-display text-xl font-semibold" data-testid="purchase-total">
-            {total === null ? "—" : formatMoney(total)}
+            <MoneyText>{total === null ? "—" : formatMoney(total)}</MoneyText>
           </span>
         </div>
         <Field label="تاريخ الشراء" htmlFor="date" error={errors.date}>

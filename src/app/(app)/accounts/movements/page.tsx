@@ -12,6 +12,7 @@ import { PAYMENT_METHOD_LABELS } from "@/lib/orders/labels";
 import { parsePeriod, periodParams } from "@/lib/reports/period";
 import { cn } from "@/lib/utils";
 import { listCashMovements, type MovementKind } from "@/server/services/reports-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "كل الحركات" };
 
@@ -59,11 +60,11 @@ export default async function MovementsPage(props: PageProps<"/accounts/movement
       <dl className="grid grid-cols-2 gap-2 text-sm">
         <div className="rounded-2xl bg-green-soft px-3.5 py-2.5">
           <dt className="text-xs text-green-ink">داخل (من غير الملغي)</dt>
-          <dd className="tabular font-display text-lg font-semibold text-green-ink" data-testid="moves-in">{egp(r.totalIn)}</dd>
+          <dd className="tabular font-display text-lg font-semibold text-green-ink" data-testid="moves-in"><MoneyText>{egp(r.totalIn)}</MoneyText></dd>
         </div>
         <div className="rounded-2xl bg-amber-soft px-3.5 py-2.5">
           <dt className="text-xs text-amber-ink">خارج (من غير الملغي)</dt>
-          <dd className="tabular font-display text-lg font-semibold text-amber-ink" data-testid="moves-out">{egp(r.totalOut)}</dd>
+          <dd className="tabular font-display text-lg font-semibold text-amber-ink" data-testid="moves-out"><MoneyText>{egp(r.totalOut)}</MoneyText></dd>
         </div>
       </dl>
 

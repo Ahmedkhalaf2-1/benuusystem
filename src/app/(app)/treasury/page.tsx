@@ -14,6 +14,7 @@ import { parsePeriod, periodParams } from "@/lib/reports/period";
 import { ACCOUNT_TYPE_LABELS } from "@/lib/treasury/labels";
 import { cn } from "@/lib/utils";
 import { getTreasuryOverview, listReconciliations } from "@/server/services/treasury-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "الخزنة والحسابات" };
 
@@ -140,7 +141,7 @@ export default async function TreasuryPage(props: PageProps<"/treasury">) {
               )}
             </div>
             <p className="tabular mt-1 font-display text-[2.1rem] leading-tight font-semibold" data-testid="treasury-total">
-              {o.total !== null ? egp(o.total) : "غير مكتمل"}
+              <MoneyText>{o.total !== null ? egp(o.total) : "غير مكتمل"}</MoneyText>
             </p>
             <p className="mt-1 text-xs text-on-panel-muted">رصيد افتتاحي متعدّ + الفلوس اللي دخلت − اللي خرجت. الجرد الفعلي بيتسجل لوحده تحت.</p>
             <dl className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -149,7 +150,7 @@ export default async function TreasuryPage(props: PageProps<"/treasury">) {
                 .map((t) => (
                   <div key={t} className="rounded-2xl bg-panel-2 px-3.5 py-3 ring-1 ring-panel-line">
                     <dt className="text-xs text-on-panel-muted">{t === "CASH" ? "رصيد خزنة الكاش" : t === "BANK" ? "رصيد البنك" : "رصيد المحافظ"}</dt>
-                    <dd className="tabular mt-0.5 font-display text-lg font-semibold">{o.byType[t] ? egp(o.byType[t]!) : "غير مكتمل"}</dd>
+                    <dd className="tabular mt-0.5 font-display text-lg font-semibold"><MoneyText>{o.byType[t] ? egp(o.byType[t]!) : "غير مكتمل"}</MoneyText></dd>
                   </div>
                 ))}
             </dl>
@@ -178,7 +179,7 @@ export default async function TreasuryPage(props: PageProps<"/treasury">) {
                     </div>
                     <div className="shrink-0 text-end">
                       <p className="text-[0.7rem] text-graphite">الرصيد المسجل</p>
-                      <p className={cn("tabular font-display text-lg leading-tight font-semibold", negative.has(a.name) && "text-red")}>{egp(a.balance)}</p>
+                      <p className={cn("tabular font-display text-lg leading-tight font-semibold", negative.has(a.name) && "text-red")}><MoneyText>{egp(a.balance)}</MoneyText></p>
                     </div>
                   </div>
                   {negative.has(a.name) && (
@@ -229,26 +230,26 @@ export default async function TreasuryPage(props: PageProps<"/treasury">) {
               <ArrowDownLeft className="size-3.5 text-green-ink" aria-hidden="true" />
               إجمالي المقبوضات الفعلية
             </dt>
-            <dd className="tabular mt-1 font-display text-lg font-semibold text-green-ink">{egp(o.period.receipts)}</dd>
+            <dd className="tabular mt-1 font-display text-lg font-semibold text-green-ink"><MoneyText>{egp(o.period.receipts)}</MoneyText></dd>
           </div>
           <div className="rounded-2xl bg-well p-3">
             <dt className="flex items-center gap-1.5 text-xs text-graphite">
               <ArrowUpRight className="size-3.5" aria-hidden="true" />
               إجمالي المدفوعات الفعلية
             </dt>
-            <dd className="tabular mt-1 font-display text-lg font-semibold">{egp(o.period.payments)}</dd>
+            <dd className="tabular mt-1 font-display text-lg font-semibold"><MoneyText>{egp(o.period.payments)}</MoneyText></dd>
           </div>
           <div className="rounded-2xl bg-well p-3">
             <dt className="text-xs text-graphite">صافي الحركة النقدية</dt>
-            <dd className="tabular mt-1 font-display text-lg font-semibold">{egp(o.period.net)}</dd>
+            <dd className="tabular mt-1 font-display text-lg font-semibold"><MoneyText>{egp(o.period.net)}</MoneyText></dd>
           </div>
           <div className="rounded-2xl bg-well p-3">
             <dt className="text-xs text-graphite">إيداعات صاحب الشغل</dt>
-            <dd className="tabular mt-1 font-display font-semibold">{egp(o.period.capitalIn)}</dd>
+            <dd className="tabular mt-1 font-display font-semibold"><MoneyText>{egp(o.period.capitalIn)}</MoneyText></dd>
           </div>
           <div className="rounded-2xl bg-well p-3">
             <dt className="text-xs text-graphite">مسحوبات صاحب الشغل</dt>
-            <dd className="tabular mt-1 font-display font-semibold">{egp(o.period.drawings)}</dd>
+            <dd className="tabular mt-1 font-display font-semibold"><MoneyText>{egp(o.period.drawings)}</MoneyText></dd>
           </div>
         </dl>
         <div className="mt-3 space-y-2">
@@ -258,7 +259,7 @@ export default async function TreasuryPage(props: PageProps<"/treasury">) {
 
       <Section title="المستحق عند العملاء">
         <p className="tabular font-display text-xl font-semibold" data-testid="treasury-receivables">
-          {egp(o.receivables)}
+          <MoneyText>{egp(o.receivables)}</MoneyText>
         </p>
         <p className="mt-1 text-xs text-graphite">فلوس لسه ليك عند العملاء على أوردرات شغالة — مش موجودة في أي خزنة أو حساب لحد ما تتدفع.</p>
       </Section>
@@ -278,7 +279,7 @@ export default async function TreasuryPage(props: PageProps<"/treasury">) {
                       {formatDateAr(p.date)} · {PAYMENT_METHOD_LABELS[p.method]}
                     </span>
                   </p>
-                  <span className="tabular shrink-0 font-display font-semibold">{egp(p.amount)}</span>
+                  <span className="tabular shrink-0 font-display font-semibold"><MoneyText>{egp(p.amount)}</MoneyText></span>
                 </div>
                 {canManage && <AttributeForm side={p.side} paymentId={p.id} accounts={active} />}
               </li>

@@ -15,6 +15,7 @@ import { formatDateAr, isValidDateString, monthRange, todayDateString } from "@/
 import { prisma } from "@/lib/db/prisma";
 import { cn } from "@/lib/utils";
 import { getLedger, getTreasuryOverview } from "@/server/services/treasury-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "سجل حركات الخزنة" };
 
@@ -83,7 +84,7 @@ export default async function TreasuryLedgerPage(props: PageProps<"/treasury/led
         ].map((m) => (
           <div key={m.label} className="rounded-2xl border border-line bg-surface p-3">
             <dt className="text-xs text-graphite">{m.label}</dt>
-            <dd className="tabular mt-0.5 font-display font-semibold">{m.value === null ? "غير معروف" : egp(m.value)}</dd>
+            <dd className="tabular mt-0.5 font-display font-semibold"><MoneyText>{m.value === null ? "غير معروف" : egp(m.value)}</MoneyText></dd>
           </div>
         ))}
       </dl>

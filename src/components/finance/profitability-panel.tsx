@@ -7,6 +7,7 @@ import { toCents } from "@/lib/money";
 import { formatOrderNumber } from "@/lib/orders/labels";
 import { cn } from "@/lib/utils";
 import type { OrderProfitabilityView } from "@/server/services/profitability-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 function Line({ label, value, strong, tone, testId }: { label: string; value: string; strong?: boolean; tone?: string; testId?: string }) {
   return (
@@ -56,11 +57,11 @@ export function ProfitabilityPanel({ p }: { p: OrderProfitabilityView }) {
         <dl className="grid grid-cols-2 gap-2 rounded-2xl bg-well p-3 text-center">
           <div>
             <dt className="text-xs text-graphite">اتحصّل من العميل</dt>
-            <dd className="tabular font-display font-semibold text-success-ink">{egp(p.collected)}</dd>
+            <dd className="tabular font-display font-semibold text-success-ink"><MoneyText>{egp(p.collected)}</MoneyText></dd>
           </div>
           <div>
             <dt className="text-xs text-graphite">باقي على العميل</dt>
-            <dd className="tabular font-display font-semibold" data-testid="profit-outstanding">{egp(p.outstanding)}</dd>
+            <dd className="tabular font-display font-semibold" data-testid="profit-outstanding"><MoneyText>{egp(p.outstanding)}</MoneyText></dd>
           </div>
         </dl>
         {toCents(p.overpaid) > 0n && <p className="text-sm text-danger-ink">العميل دافع أكتر من قيمة الأوردر بـ {egp(p.overpaid)} — محتاج قرار.</p>}

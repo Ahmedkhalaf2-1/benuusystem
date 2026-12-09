@@ -14,6 +14,7 @@ import { formatMoneyString, toCents } from "@/lib/money";
 import { formatOrderNumber, ORDER_STATUS_LABELS, PAYMENT_METHOD_LABELS } from "@/lib/orders/labels";
 import { getCustomerStatement, openInvoices } from "@/server/services/customer-account-service";
 import { listAccountOptions } from "@/server/services/treasury-service";
+import { MoneyText } from "@/components/ds/money-text";
 
 export const metadata: Metadata = { title: "حساب العميل" };
 
@@ -53,7 +54,7 @@ export default async function CustomerAccountPage(props: PageProps<"/customers/[
         ].map(([label, value]) => (
           <div key={label} className="rounded-2xl border border-line bg-surface p-3 text-center">
             <p className="text-xs text-graphite">{label}</p>
-            <p className="tabular mt-1 font-display text-lg font-semibold">{formatMoneyString(value!)}</p>
+            <p className="tabular mt-1 font-display text-lg font-semibold"><MoneyText>{formatMoneyString(value!)}</MoneyText></p>
           </div>
         ))}
       </section>
