@@ -78,7 +78,7 @@ export default async function InventoryPage(props: PageProps<"/inventory">) {
         </Link>
       </div>
       {rows.length === 0 ? (
-        <div className="flex flex-col items-center rounded-2xl border-2 border-dashed border-line-strong bg-surface px-6 py-12 text-center">
+        <div className="flex flex-col items-center rounded-2xl border border-line bg-surface px-6 py-12 text-center">
           <Boxes className="size-8 text-violet" aria-hidden="true" />
           <p className="mt-3 font-semibold">مفيش منتجات بالبحث ده</p>
         </div>

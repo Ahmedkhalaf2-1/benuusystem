@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { cookies } from "next/headers";
-import { AlertTriangle, CalendarRange, CheckCircle2, ChevronLeft, Factory, HandCoins, Info, Plus, ReceiptText, ShoppingCart, Truck, UserCheck, type LucideIcon } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronLeft, Factory, HandCoins, Info, Plus, ReceiptText, ShoppingCart, Truck, UserCheck, type LucideIcon } from "lucide-react";
 import { BarList, PairedColumns } from "@/components/dashboard/charts";
 import { DepartmentSelect } from "@/components/dashboard/department-select";
 import { RememberDashboardFilters } from "@/components/dashboard/remember-filters";
@@ -30,7 +30,7 @@ function SectionTitle({ id, children, hint, action }: { id: string; children: Re
   return (
     <div className="mb-3 flex items-end justify-between gap-3">
       <div className="min-w-0">
-        <h2 id={id} className="font-display text-[1.15rem] font-semibold tracking-[-0.01em]">
+        <h2 id={id} className="font-display text-[1.15rem] font-semibold">
           {children}
         </h2>
         {hint && <p className="mt-0.5 text-xs leading-relaxed text-graphite">{hint}</p>}
@@ -164,7 +164,7 @@ export default async function DashboardPage(props: PageProps<"/dashboard">) {
   const header = (
     <section aria-labelledby="hello" className="stage animate-settle relative overflow-hidden rounded-2xl p-5 text-on-panel sm:p-6">
       <p className="text-sm text-on-panel-muted">{TODAY.format(new Date())}</p>
-      <h1 id="hello" className="mt-1 font-display text-[1.75rem] leading-tight font-semibold tracking-[-0.02em]">
+      <h1 id="hello" className="mt-1 font-display text-[1.75rem] leading-tight font-semibold">
         {greetingAr(new Date())} يا {firstName}
       </h1>
       {pulse.length > 0 && (
@@ -190,7 +190,7 @@ export default async function DashboardPage(props: PageProps<"/dashboard">) {
   const quick = (canCreate || actions.length > 0) && (
     <section aria-labelledby="quick-heading">
       <SectionTitle id="quick-heading">إجراءات سريعة</SectionTitle>
-      <ul className="grid grid-cols-3 gap-2.5 md:grid-cols-6">
+      <ul className="grid grid-cols-3 gap-2.5 md:grid-cols-[repeat(auto-fit,minmax(8.5rem,1fr))]">
         {canCreate && (
           <li>
             <Link href="/orders/new" className="flex h-[6.25rem] flex-col justify-between rounded-2xl bg-brand-solid p-3 text-white transition-transform duration-150 active:scale-[0.96]">
@@ -249,7 +249,6 @@ export default async function DashboardPage(props: PageProps<"/dashboard">) {
           />
         )}
         <nav aria-label="الفترة" className="-mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] lg:mx-0 lg:flex-wrap lg:px-0">
-          <CalendarRange className="size-4 shrink-0 text-graphite" aria-hidden="true" />
           <MonthPicker value={monthOfRange(data.range)} current={currentMonthKey()} previous={previousMonthKey()} />
           {RANGE_PRESETS.filter((p) => p !== "custom").map((p) => (
             <Chip key={p} href={href({ range: p === "month" ? undefined : p, from: undefined, to: undefined })} active={data.range.preset === p}>

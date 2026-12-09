@@ -62,7 +62,7 @@ export function PeriodPicker({ period, basePath, extra = {} }: { period: Period;
           {Object.entries(extra).map(([k, v]) => (
             <input key={k} type="hidden" name={k} value={v} />
           ))}
-          <select name="month" aria-label="شهر سابق" defaultValue={period.kind === "month" ? period.from.slice(0, 7) : ""} className="h-10 rounded-full border border-line bg-surface px-3 text-sm">
+          <select name="month" aria-label="شهر سابق" defaultValue={period.kind === "month" ? period.from.slice(0, 7) : ""} className="h-10 rounded-full border border-line bg-surface ps-3 text-sm">
             <option value="" disabled>
               شهور سابقة
             </option>

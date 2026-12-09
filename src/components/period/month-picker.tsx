@@ -23,9 +23,9 @@ export function MonthPicker({ value, current, previous, recorded = [], param = "
   };
   const others = [...new Set(recorded)].filter((m) => m !== current && m !== previous).sort().reverse();
   return (
-    <div className="flex flex-wrap items-center gap-2" data-testid="month-picker">
+    <div className="flex shrink-0 flex-wrap items-center gap-2" data-testid="month-picker">
       <CalendarRange className="size-4 shrink-0 text-graphite" aria-hidden="true" />
-      <select aria-label="الشهر" value={allowAll && value === "" ? "" : [current, previous, ...others].includes(value) ? value : "custom"} onChange={(e) => e.target.value !== "custom" && go(e.target.value)} className="h-10 rounded-xl border border-line bg-surface px-3 text-sm font-semibold">
+      <select aria-label="الشهر" value={allowAll && value === "" ? "" : [current, previous, ...others].includes(value) ? value : "custom"} onChange={(e) => e.target.value !== "custom" && go(e.target.value)} className="h-10 min-w-[9.5rem] flex-1 rounded-xl border border-line bg-surface ps-3 text-sm font-semibold sm:flex-none transition-colors hover:border-line-strong">
         {allowAll && <option value="">كل الفترات</option>}
         <option value={current}>الشهر الحالي ({monthLabelAr(current)})</option>
         <option value={previous}>الشهر السابق ({monthLabelAr(previous)})</option>
@@ -36,7 +36,7 @@ export function MonthPicker({ value, current, previous, recorded = [], param = "
         ))}
         <option value="custom">شهر مخصوص…</option>
       </select>
-      <input type="month" aria-label="شهر وسنة" value={value || current} max={current} onChange={(e) => e.target.value && go(e.target.value)} className="h-10 rounded-xl border border-line bg-surface px-2 text-sm" dir="ltr" />
+      <input type="month" aria-label="شهر وسنة" value={value || current} max={current} onChange={(e) => e.target.value && go(e.target.value)} className="h-10 min-w-[10.75rem] flex-1 rounded-xl sm:w-[10.75rem] sm:flex-none border border-line bg-surface px-2.5 text-sm tabular-nums transition-colors hover:border-line-strong" dir="ltr" />
     </div>
   );
 }

@@ -29,7 +29,7 @@ export function PageHeader({
       )}
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="font-display text-[1.75rem] leading-[1.35] font-semibold tracking-[-0.02em]">{title}</h1>
+          <h1 className="font-display text-[1.75rem] leading-[1.35] font-semibold">{title}</h1>
           {subtitle && <div className="mt-0.5 text-sm text-graphite">{subtitle}</div>}
         </div>
         {action}

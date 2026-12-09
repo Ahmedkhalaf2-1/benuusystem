@@ -90,7 +90,7 @@ export default async function TreasuryLedgerPage(props: PageProps<"/treasury/led
       {!accountId && <p className="text-xs text-graphite">التحويلات بين حساباتك ظاهرة كـ«داخلي» ومش داخلة في الدخل والخرج — إجمالي الفلوس مبيتغيرش بيها.</p>}
 
       {ledger.rows.length === 0 ? (
-        <p className="rounded-2xl border-2 border-dashed border-line-strong bg-surface p-6 text-center text-sm text-graphite">مفيش حركات في الفترة دي.</p>
+        <p className="rounded-2xl border border-line bg-surface p-6 text-center text-sm text-graphite">مفيش حركات في الفترة دي.</p>
       ) : (
         <>
           {/* Desktop: a statement table with aligned money columns. */}

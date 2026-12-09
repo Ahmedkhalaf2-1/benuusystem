@@ -15,7 +15,7 @@ export function SidebarNav({ mainKeys, extraKeys, homeHref = "/dashboard", brand
     <aside className="fixed inset-y-0 start-0 z-30 hidden w-64 flex-col border-e border-hairline bg-surface lg:flex">
       <Link href={homeHref} className="flex h-16 items-center gap-2.5 px-6" aria-label={`${brandName} — الرئيسية`}>
         <BrandSymbol className="size-9" priority src={brandIcon} />
-        <span dir="auto" className="truncate font-display text-[1.1rem] font-semibold tracking-[-0.02em] text-ink">
+        <span dir="auto" className="truncate font-display text-[1.1rem] font-semibold text-ink">
           {brandName}
         </span>
       </Link>

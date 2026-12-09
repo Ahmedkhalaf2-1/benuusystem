@@ -15,7 +15,7 @@ export function AppHeader({ user, notifications = 0, brandName = "Benuuprint", b
       <div className="mx-auto flex h-16 max-w-6xl items-center gap-3 px-4 lg:px-8">
         <Link href="/dashboard" className="flex items-center gap-2.5 rounded-xl lg:hidden" aria-label={`${brandName} — الرئيسية`}>
           <BrandSymbol className="size-9" priority src={brandIcon} />
-          <span dir="auto" className="max-w-[10rem] truncate font-display text-[1.08rem] font-semibold tracking-[-0.02em] text-ink">
+          <span dir="auto" className="max-w-[10rem] truncate font-display text-[1.08rem] font-semibold text-ink">
             {brandName}
           </span>
         </Link>

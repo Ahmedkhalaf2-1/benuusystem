@@ -76,7 +76,7 @@ export default async function AccountsPage(props: PageProps<"/accounts">) {
   return (
     <div className="space-y-6">
       <Flash message={sp.saved === "expense" ? "تم حفظ المصروف ✓" : undefined} />
-      <h1 className="font-display text-[1.75rem] leading-[1.35] font-semibold tracking-[-0.02em]">الحسابات</h1>
+      <h1 className="font-display text-[1.75rem] leading-[1.35] font-semibold">الحسابات</h1>
 
       {o && (
         <>

@@ -88,7 +88,7 @@ function Question({
   return (
     <section aria-labelledby={id} className="rounded-2xl bg-surface p-4 border border-line sm:p-5">
       <div className="mb-4 flex items-center justify-between gap-3">
-        <h2 id={id} className="flex items-center gap-2.5 font-display text-[1.12rem] leading-tight font-semibold tracking-[-0.01em]">
+        <h2 id={id} className="flex items-center gap-2.5 font-display text-[1.12rem] leading-tight font-semibold">
           <span className={cn("flex size-9 items-center justify-center rounded-xl", hue)}>
             <Icon className="size-[1.1rem]" aria-hidden="true" />
           </span>
@@ -427,7 +427,7 @@ export function OrderForm(props: Props) {
       </datalist>
 
       <header className="stage animate-settle relative overflow-hidden rounded-2xl px-5 py-5 text-on-panel">
-        <h1 className="relative font-display text-[1.75rem] leading-tight font-semibold tracking-[-0.02em]">{mode === "create" ? "أوردر جديد" : "تعديل الأوردر"}</h1>
+        <h1 className="relative font-display text-[1.75rem] leading-tight font-semibold">{mode === "create" ? "أوردر جديد" : "تعديل الأوردر"}</h1>
         <p className="relative mt-1 text-[0.92rem] text-on-panel-muted">
           {mode === "create" ? "كل الأوردر في صفحة واحدة، واللي مش ضروري متطوي." : (props.mode === "edit" && props.orderLabel) || "عدّل اللي محتاجه واحفظ."}
         </p>
@@ -609,7 +609,7 @@ export function OrderForm(props: Props) {
         {!draft.workKind && draft.groups.length < MAX_ORDER_GROUPS && (
           <button
             type="button"
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-line-strong text-[0.95rem] font-semibold text-brand transition-colors hover:bg-brand-soft/40"
+            className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl border border-line text-[0.95rem] font-semibold text-brand transition-colors hover:bg-brand-soft/40"
             onClick={() => setDraft((d) => ({ ...d, groups: [...d.groups, newGroupDraft()] }))}
           >
             <Plus className="size-5" aria-hidden="true" />

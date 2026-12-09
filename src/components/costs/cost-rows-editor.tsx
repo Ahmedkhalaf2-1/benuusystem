@@ -205,7 +205,7 @@ export function CostRowsEditor({ orderId, items, suppliers, today }: { orderId: 
       <button
         type="button"
         onClick={() => setRows((list) => [...list, newRow(today, "OTHER")])}
-        className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-line-strong text-[0.95rem] font-semibold text-brand hover:bg-brand-soft/40"
+        className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl border border-line text-[0.95rem] font-semibold text-brand hover:bg-brand-soft/40"
       >
         <Plus className="size-5" aria-hidden="true" />
         إضافة بند تكلفة

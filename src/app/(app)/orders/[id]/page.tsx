@@ -181,7 +181,7 @@ export default async function OrderDetailsPage(props: PageProps<"/orders/[id]">)
                   <ProductIcon productType={order.productType} className="size-6" />
                 </span>
                 <div className="min-w-0">
-                  <h1 className="font-display text-[1.55rem] leading-tight font-semibold tracking-[-0.02em] text-balance">{order.title}</h1>
+                  <h1 className="font-display text-[1.55rem] leading-tight font-semibold text-balance">{order.title}</h1>
                   <p className="truncate text-sm text-on-panel-muted">
                     {hasPermission(user, "customers:view") ? (
                       <Link href={`/customers/${order.customerId}`} className="font-semibold text-white underline decoration-white/30 underline-offset-4">

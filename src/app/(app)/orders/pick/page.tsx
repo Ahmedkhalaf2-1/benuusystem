@@ -72,7 +72,7 @@ export default async function PickOrderPage(props: PageProps<"/orders/pick">) {
           <Icon className="size-6" aria-hidden="true" />
         </span>
         <div>
-          <h1 className="font-display text-[1.5rem] leading-[1.45] font-semibold tracking-[-0.02em]">{meta.title}</h1>
+          <h1 className="font-display text-[1.5rem] leading-[1.45] font-semibold">{meta.title}</h1>
           <p className="mt-0.5 text-sm text-graphite">{meta.hint}</p>
         </div>
       </header>

@@ -63,7 +63,7 @@ export default async function WorkersPage(props: PageProps<"/workers">) {
       )}
 
       {workers.length === 0 ? (
-        <div className="flex flex-col items-center rounded-2xl border-2 border-dashed border-line-strong bg-surface px-6 py-12 text-center">
+        <div className="flex flex-col items-center rounded-2xl border border-line bg-surface px-6 py-12 text-center">
           <span className="flex size-14 items-center justify-center rounded-2xl bg-violet-soft text-violet">
             <HardHat className="size-7" aria-hidden="true" />
           </span>

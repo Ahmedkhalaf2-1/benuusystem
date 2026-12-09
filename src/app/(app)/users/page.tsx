@@ -25,7 +25,7 @@ export default async function UsersPage() {
   return (
     <div className="mx-auto max-w-2xl space-y-5">
       <header>
-        <h1 className="font-display text-[1.75rem] leading-tight font-semibold tracking-[-0.02em]">إدارة المستخدمين والصلاحيات</h1>
+        <h1 className="font-display text-[1.75rem] leading-tight font-semibold">إدارة المستخدمين والصلاحيات</h1>
         <p className="mt-1 text-sm text-graphite">حدّد كل موظف يشوف إيه ويعمل إيه، وكل شريك يشوف أنهي قسم. الحساب الجديد بيبدأ من غير أي صلاحيات.</p>
       </header>
 
@@ -36,7 +36,7 @@ export default async function UsersPage() {
           حسابات الموظفين ({formatNumber(staff.length)})
         </h2>
         {staff.length === 0 ? (
-          <p className="rounded-2xl border-2 border-dashed border-line-strong bg-surface p-5 text-center text-sm text-graphite">لسه مفيش حسابات موظفين.</p>
+          <p className="rounded-2xl border border-line bg-surface p-5 text-center text-sm text-graphite">لسه مفيش حسابات موظفين.</p>
         ) : (
           <ul className="divide-y divide-hairline overflow-hidden rounded-2xl border border-line bg-surface">
             {staff.map((a) => (
@@ -72,7 +72,7 @@ export default async function UsersPage() {
           حسابات الشركاء ({formatNumber(partners.length)})
         </h2>
         {partners.length === 0 ? (
-          <p className="rounded-2xl border-2 border-dashed border-line-strong bg-surface p-5 text-center text-sm text-graphite">
+          <p className="rounded-2xl border border-line bg-surface p-5 text-center text-sm text-graphite">
             مفيش شركاء. الشريك (ورشة تطريز مثلًا) بيدخل بحسابه ويشوف بنود القسم بتاعه بس.
           </p>
         ) : (

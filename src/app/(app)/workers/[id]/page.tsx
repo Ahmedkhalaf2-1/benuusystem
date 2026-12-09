@@ -161,7 +161,7 @@ export default async function WorkerPage(props: PageProps<"/workers/[id]">) {
         <div className="flex items-start gap-3.5">
           <span className="flex size-14 shrink-0 items-center justify-center rounded-full bg-panel-2 font-display text-xl font-semibold ring-2 ring-panel-line">{w.name.trim().charAt(0)}</span>
           <div className="min-w-0 flex-1">
-            <h1 className="truncate font-display text-[1.6rem] leading-tight font-semibold tracking-[-0.02em]">{w.name}</h1>
+            <h1 className="truncate font-display text-[1.6rem] leading-tight font-semibold">{w.name}</h1>
             <p className="mt-0.5 text-sm text-on-panel-muted">
               {jobLabel(w.job, w.jobTitle)}
               {!w.isActive && <span className="ms-2 rounded-full bg-panel-2 px-2 py-0.5 text-xs font-semibold">موقوف</span>}

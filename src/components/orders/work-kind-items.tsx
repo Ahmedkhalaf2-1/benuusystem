@@ -89,7 +89,7 @@ export function WorkKindItems({
       <button
         type="button"
         onClick={() => onGroups((list) => [...list, newLine(cfg.variants?.options[0]?.code ?? "")])}
-        className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-line-strong text-[0.95rem] font-semibold text-brand hover:bg-brand-soft/40"
+        className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl border border-line text-[0.95rem] font-semibold text-brand hover:bg-brand-soft/40"
       >
         <Plus className="size-5" aria-hidden="true" />
         {cfg.variants ? "سطر تاني" : "إضافة سطر"}

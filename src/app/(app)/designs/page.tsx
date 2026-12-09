@@ -50,7 +50,7 @@ export default async function DesignsPage(props: PageProps<"/designs">) {
         )}
       </div>
       {result.items.length === 0 ? (
-        <div className="flex flex-col items-center rounded-2xl border-2 border-dashed border-line-strong bg-surface px-6 py-12 text-center">
+        <div className="flex flex-col items-center rounded-2xl border border-line bg-surface px-6 py-12 text-center">
           <Images className="size-8 text-violet" aria-hidden="true" />
           <p className="mt-3 font-semibold">مفيش تصميمات هنا</p>
           <p className="text-sm text-muted-foreground">التصميمات بتترفع من فورم الأوردر («رفع ملف»).</p>

@@ -88,7 +88,7 @@ export default async function TreasuryPage(props: PageProps<"/treasury">) {
       <Flash message={flash} />
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="font-display text-[1.75rem] leading-tight font-semibold tracking-[-0.02em]">الخزنة والحسابات</h1>
+          <h1 className="font-display text-[1.75rem] leading-tight font-semibold">الخزنة والحسابات</h1>
           <p className="mt-1 text-sm text-graphite">الفلوس اللي معانا فعلًا في كل حساب — مش قيمة الأوردرات ولا اللي عند العملاء.</p>
         </div>
         {o.accounts.length > 0 && (

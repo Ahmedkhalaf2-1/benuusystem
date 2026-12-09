@@ -37,10 +37,10 @@ export function Field({
 }
 
 export const controlClass =
-  "w-full min-w-0 rounded-xl border border-input bg-surface px-3.5 text-base transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:bg-muted disabled:opacity-70 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20";
+  "w-full min-w-0 rounded-xl border border-input bg-surface px-3.5 text-base transition-[border-color,box-shadow] duration-150 dark:bg-well outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:bg-muted disabled:opacity-70 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20";
 
 export function NativeSelect({ className, ...props }: React.ComponentProps<"select">) {
-  return <select className={cn(controlClass, "h-12 appearance-auto pe-2", className)} {...props} />;
+  return <select className={cn(controlClass, "h-12", className)} {...props} />;
 }
 
 export function Textarea({ className, ...props }: React.ComponentProps<"textarea">) {
@@ -50,7 +50,7 @@ export function Textarea({ className, ...props }: React.ComponentProps<"textarea
 export function FormMessage({ message }: { message?: string }) {
   if (!message) return null;
   return (
-    <div role="alert" className="rounded-2xl bg-red-soft p-3.5 text-sm font-medium text-red">
+    <div role="alert" className="rounded-xl border border-danger/20 bg-danger-soft px-3.5 py-3 text-sm font-medium text-danger-ink">
       {message}
     </div>
   );
@@ -59,7 +59,7 @@ export function FormMessage({ message }: { message?: string }) {
 /** A titled white card used to group form sections. */
 export function FormSection({ title, children, aside }: { title: string; children: ReactNode; aside?: ReactNode }) {
   return (
-    <section className="space-y-4 rounded-3xl bg-surface p-4 border border-line sm:p-5">
+    <section className="space-y-4 rounded-2xl border border-line bg-surface p-4 sm:p-5">
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-base font-bold">{title}</h2>
         {aside}

@@ -43,7 +43,7 @@ export default async function CustomerPage(props: PageProps<"/customers/[id]">) 
           <div className="flex items-center gap-3.5">
             <UserAvatar name={customer.name} className="size-14 text-lg" />
             <div className="min-w-0 flex-1">
-              <h1 className="truncate font-display text-[1.6rem] leading-tight font-semibold tracking-[-0.02em]">{customer.name}</h1>
+              <h1 className="truncate font-display text-[1.6rem] leading-tight font-semibold">{customer.name}</h1>
               {customer.phone && (
                 <a
                   href={`tel:${customer.phone.replace(/[^\d+]/g, "")}`}
@@ -136,7 +136,7 @@ export default async function CustomerPage(props: PageProps<"/customers/[id]">) 
       <section>
         <h2 className="mb-3 font-display text-[1.15rem] font-semibold">أوردرات العميل ({customer.orders.length})</h2>
         {customer.orders.length === 0 ? (
-          <p className="rounded-2xl border-2 border-dashed border-line-strong bg-surface p-6 text-center text-sm text-muted-foreground">
+          <p className="rounded-2xl border border-line bg-surface p-6 text-center text-sm text-muted-foreground">
             لسه مفيش أوردرات للعميل ده.
           </p>
         ) : (

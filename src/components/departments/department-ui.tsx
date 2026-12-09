@@ -37,7 +37,7 @@ export function DepartmentStatsPanel({ name, stats, eyebrow }: { name: string; s
     <section className="stage animate-settle relative overflow-hidden rounded-2xl p-5 text-on-panel sm:p-6" aria-labelledby="dept-title">
       <div className="relative">
         {eyebrow && <p className="text-sm text-on-panel-muted">{eyebrow}</p>}
-        <h1 id="dept-title" className="mt-1 font-display text-[1.75rem] leading-tight font-semibold tracking-[-0.02em]">
+        <h1 id="dept-title" className="mt-1 font-display text-[1.75rem] leading-tight font-semibold">
           {name}
         </h1>
         <ul className="mt-5 grid grid-cols-3 gap-2">

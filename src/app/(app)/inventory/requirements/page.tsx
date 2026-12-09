@@ -25,7 +25,7 @@ export default async function RequirementsPage() {
     <div className="mx-auto max-w-4xl space-y-4">
       <PageHeader title="احتياجات الأوردرات من المخزن" subtitle={`${rows.length} احتياج مفتوح`} backHref="/inventory" backLabel="المخزن" />
       {rows.length === 0 ? (
-        <div className="flex flex-col items-center rounded-2xl border-2 border-dashed border-line-strong bg-surface px-6 py-12 text-center">
+        <div className="flex flex-col items-center rounded-2xl border border-line bg-surface px-6 py-12 text-center">
           <ClipboardCheck className="size-8 text-violet" aria-hidden="true" />
           <p className="mt-3 font-semibold">كل احتياجات الأوردرات متغطية</p>
         </div>

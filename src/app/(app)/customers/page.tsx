@@ -45,7 +45,7 @@ export default async function CustomersPage(props: PageProps<"/customers">) {
       <SearchBox action="/customers" defaultValue={q} placeholder="دوّر بالاسم أو رقم الموبايل" />
 
       {result.items.length === 0 ? (
-        <div className="mt-6 flex flex-col items-center rounded-2xl border-2 border-dashed border-line-strong bg-surface px-6 py-12 text-center">
+        <div className="mt-6 flex flex-col items-center rounded-2xl border border-line bg-surface px-6 py-12 text-center">
           <span className="flex size-14 items-center justify-center rounded-2xl bg-violet-soft text-violet">
             <UsersRound className="size-7" aria-hidden="true" />
           </span>

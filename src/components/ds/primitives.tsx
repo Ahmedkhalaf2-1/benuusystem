@@ -80,7 +80,7 @@ export function FlowHeader({
       <div className="flex items-center gap-3">
         <HueIcon icon={icon} hue={hue} size="lg" />
         <div className="min-w-0 flex-1">
-          <h1 className="font-display text-[1.55rem] leading-[1.4] font-semibold tracking-[-0.02em]">{title}</h1>
+          <h1 className="font-display text-[1.55rem] leading-[1.4] font-semibold">{title}</h1>
           {context && <div className="truncate text-sm text-graphite">{context}</div>}
         </div>
         {action}
@@ -126,9 +126,9 @@ export function FlowCard({
 /** A calm empty state: what will appear here, and the one action that starts it. */
 export function EmptyState({ icon: Icon, title, children, action }: { icon: LucideIcon; title: string; children?: ReactNode; action?: ReactNode }) {
   return (
-    <div className="rounded-2xl border-2 border-dashed border-line-strong bg-surface px-5 py-9 text-center">
-      <span className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-violet-soft text-violet">
-        <Icon className="size-7" aria-hidden="true" />
+    <div className="rounded-2xl border border-line bg-surface px-5 py-10 text-center">
+      <span className="mx-auto flex size-12 items-center justify-center rounded-xl bg-brand-soft text-brand-ink">
+        <Icon className="size-6" strokeWidth={1.9} aria-hidden="true" />
       </span>
       <p className="mt-3 font-display text-lg font-semibold">{title}</p>
       {children && <p className="mx-auto mt-1 max-w-[34ch] text-sm leading-relaxed text-graphite">{children}</p>}
