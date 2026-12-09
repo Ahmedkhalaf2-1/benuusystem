@@ -57,7 +57,9 @@ const globalForPrisma = globalThis as unknown as {
 
 /** Lazily created so importing this module never needs DATABASE_URL at build time. */
 export function getPrisma(): PrismaClient {
-  if (globalForPrisma.prisma && globalForPrisma.prismaClass !== PrismaClient) {
+  // Dev only: in a production build separate server bundles can each carry their
+  // own copy of the generated class, and this check would close a pool still in use.
+  if (process.env.NODE_ENV !== "production" && globalForPrisma.prisma && globalForPrisma.prismaClass !== PrismaClient) {
     // Stale client from before the schema was regenerated: close it and rebuild.
     void globalForPrisma.prisma.$disconnect().catch(() => {});
     globalForPrisma.prisma = undefined;
